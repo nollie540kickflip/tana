@@ -551,8 +551,16 @@ fn nonexistent_target_and_bad_args_exit_1() {
     assert_eq!(st_trailing.code(), Some(1));
     assert!(!work.path().join("nonexistent_dir").exists());
 
-    // 引数誤り
-    assert_eq!(bin_cmd().status().unwrap().code(), Some(1));
+    // 引数誤り（オプションのみで対象フォルダなし）
+    assert_eq!(bin_cmd().args(["--sort"]).status().unwrap().code(), Some(1));
+    // 非TTY環境での引数なし起動（TUI）は安全に終了コード1を返す
+    let non_tty = bin_cmd()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(non_tty.status.code(), Some(1));
     assert_eq!(
         bin_cmd()
             .args([valid_dir.to_str().unwrap(), "--jobs", "0"])

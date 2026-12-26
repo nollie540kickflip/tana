@@ -13,7 +13,7 @@ use crate::path_util::{
     PATH_SEP,
 };
 use crate::platform::{self, DirEntryInfo, DirItem, EntryKind, ResolvedRoot};
-use crate::summary::{self, DirectStats, SummaryAggregator};
+use crate::summary::{self, DirectStats, FolderSummaryRow, SummaryAggregator};
 
 pub const DETAIL_HEADER: [&str; 8] = [
     "種別",
@@ -32,6 +32,34 @@ const CHANNEL_CAPACITY: usize = 64;
 const BATCH_BYTE_LIMIT: usize = 64 * 1024;
 const BATCH_ROW_LIMIT: usize = 512;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkStage {
+    Preparing,
+    Walking,
+    Summarizing,
+    Committing,
+    Completed,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgressSnapshot {
+    pub files: u64,
+    pub dirs: u64,
+    pub links: u64,
+    pub total_bytes: u64,
+    pub errors: u64,
+    pub excluded: u64,
+    pub current_dir: String,
+    pub elapsed: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub enum WalkEvent {
+    StageChanged(WalkStage),
+    Progress(ProgressSnapshot),
+    ErrorRecorded { path: String, message: String },
+}
+
 pub struct WalkOptions {
     pub root: ResolvedRoot,
     pub output_paths: OutputPaths,
@@ -42,6 +70,8 @@ pub struct WalkOptions {
     pub filter: ExcludeFilter,
     pub self_exclude: HashSet<String>,
     pub no_summary: bool,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub event_tx: Option<mpsc::Sender<WalkEvent>>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +85,7 @@ pub struct WalkStats {
     pub elapsed: Duration,
     pub error_csv_written: bool,
     pub summary_csv_written: bool,
+    pub summary_rows: Vec<FolderSummaryRow>,
 }
 
 enum WriterMsg {
@@ -307,12 +338,31 @@ struct SharedContext {
     summary: Option<Mutex<SummaryAggregator>>,
     progress: Arc<Progress>,
     abort: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
+    event_tx: Option<mpsc::Sender<WalkEvent>>,
     fatal_error: Mutex<Option<String>>,
 }
 
 impl SharedContext {
+    fn is_cancelled(&self) -> bool {
+        platform::is_interrupted()
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Acquire))
+    }
+
     fn is_aborted(&self) -> bool {
-        self.abort.load(Ordering::Acquire) || platform::is_interrupted()
+        self.abort.load(Ordering::Acquire) || self.is_cancelled()
+    }
+
+    fn emit_error(&self, path: &str, message: &str) {
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(WalkEvent::ErrorRecorded {
+                path: path.to_string(),
+                message: message.to_string(),
+            });
+        }
     }
 
     fn set_fatal_error(&self, msg: String) {
@@ -348,9 +398,35 @@ impl SharedContext {
     }
 }
 
-fn spawn_progress_thread(progress: Arc<Progress>, start: Instant) -> thread::JoinHandle<()> {
+fn snapshot_progress(progress: &Progress, start: Instant) -> ProgressSnapshot {
+    let cur = progress
+        .current_dir
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| ".".to_string());
+    ProgressSnapshot {
+        files: progress.files.load(Ordering::Relaxed),
+        dirs: progress.dirs.load(Ordering::Relaxed),
+        links: progress.links.load(Ordering::Relaxed),
+        total_bytes: progress.total_bytes.load(Ordering::Relaxed),
+        errors: progress.errors.load(Ordering::Relaxed),
+        excluded: progress.excluded.load(Ordering::Relaxed),
+        current_dir: cur,
+        elapsed: start.elapsed(),
+    }
+}
+
+fn spawn_progress_thread(
+    progress: Arc<Progress>,
+    start: Instant,
+    event_tx: Option<mpsc::Sender<WalkEvent>>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let interval = Duration::from_secs(1);
+        let interval = if event_tx.is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
         let mut next_tick = Instant::now() + interval;
         let mut stopped = progress.stop.lock().unwrap_or_else(|e| e.into_inner());
         while !*stopped {
@@ -369,30 +445,42 @@ fn spawn_progress_thread(progress: Arc<Progress>, start: Instant) -> thread::Joi
             next_tick = Instant::now() + interval;
             drop(stopped);
 
-            let elapsed = start.elapsed().as_secs_f64();
-            let files = format_with_commas(progress.files.load(Ordering::Relaxed));
-            let dirs = format_with_commas(progress.dirs.load(Ordering::Relaxed));
-            let links = format_with_commas(progress.links.load(Ordering::Relaxed));
-            let errors = format_with_commas(progress.errors.load(Ordering::Relaxed));
-            let cur = progress
-                .current_dir
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| ".".to_string());
-            eprintln!(
-                "[進捗] 経過: {:.1}s | ファイル: {} / フォルダ: {} / リンク: {} | エラー: {} | 現在: {}",
-                elapsed, files, dirs, links, errors, cur
-            );
+            let snap = snapshot_progress(&progress, start);
+            if let Some(tx) = &event_tx {
+                let _ = tx.send(WalkEvent::Progress(snap));
+            } else {
+                let elapsed = snap.elapsed.as_secs_f64();
+                let files = format_with_commas(snap.files);
+                let dirs = format_with_commas(snap.dirs);
+                let links = format_with_commas(snap.links);
+                let errors = format_with_commas(snap.errors);
+                eprintln!(
+                    "[進捗] 経過: {:.1}s | ファイル: {} / フォルダ: {} / リンク: {} | エラー: {} | 現在: {}",
+                    elapsed, files, dirs, links, errors, snap.current_dir
+                );
+            }
 
             stopped = progress.stop.lock().unwrap_or_else(|e| e.into_inner());
         }
     })
 }
 
+fn is_user_cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
+    platform::is_interrupted() || cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire))
+}
+
 pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
     let start = Instant::now();
+    let cancel = options.cancel;
+    let event_tx = options.event_tx;
 
-    if platform::is_interrupted() {
+    let emit_stage = |stage: WalkStage| {
+        if let Some(tx) = &event_tx {
+            let _ = tx.send(WalkEvent::StageChanged(stage));
+        }
+    };
+
+    if is_user_cancelled(&cancel) {
         return Err("処理が中断されました".to_string());
     }
 
@@ -435,6 +523,8 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         summary: summary_opt,
         progress: Arc::clone(&progress),
         abort: Arc::clone(&abort),
+        cancel: cancel.clone(),
+        event_tx: event_tx.clone(),
         fatal_error: Mutex::new(None),
     });
 
@@ -452,6 +542,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
 
     // ライタースレッド起動
     let writer_abort = Arc::clone(&abort);
+    let writer_cancel = cancel.clone();
     let writer_queue = queue.clone();
     let error_final = options.output_paths.error.clone();
     let error_tmp = options.output_paths.error_tmp.clone();
@@ -461,13 +552,13 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
             let mut error_writer: Option<AtomicCsvWriter> = None;
 
             while let Ok(msg) = rx.recv() {
-                if writer_abort.load(Ordering::Acquire) || platform::is_interrupted() {
+                if writer_abort.load(Ordering::Acquire) || is_user_cancelled(&writer_cancel) {
                     writer_abort.store(true, Ordering::Release);
                     if let Some(q) = &writer_queue {
                         q.close();
                     }
                     drop(rx);
-                    return Err(if platform::is_interrupted() {
+                    return Err(if is_user_cancelled(&writer_cancel) {
                         "処理が中断されました".to_string()
                     } else {
                         "出力処理が中断されました".to_string()
@@ -509,7 +600,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
                 }
             }
 
-            if platform::is_interrupted() {
+            if is_user_cancelled(&writer_cancel) {
                 return Err("処理が中断されました".to_string());
             }
             if writer_abort.load(Ordering::Acquire) {
@@ -532,8 +623,10 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         },
     );
 
+    emit_stage(WalkStage::Walking);
+
     // 進捗スレッド起動
-    let progress_handle = spawn_progress_thread(Arc::clone(&progress), start);
+    let progress_handle = spawn_progress_thread(Arc::clone(&progress), start, event_tx.clone());
 
     // 探索実行
     let mut worker_panicked = false;
@@ -580,7 +673,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
     if let Some(fatal_msg) = ctx.take_fatal_error() {
         return Err(fatal_msg);
     }
-    if platform::is_interrupted() {
+    if is_user_cancelled(&cancel) {
         return Err("処理が中断されました".to_string());
     }
 
@@ -593,8 +686,10 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         return Err("出力処理が中断されました".to_string());
     }
 
+    emit_stage(WalkStage::Summarizing);
+
     // サマリーCSV生成（--no-summary 時は省略）
-    let summary_pending = if let Ok(ctx_owned) = Arc::try_unwrap(ctx) {
+    let (summary_pending, summary_rows) = if let Ok(ctx_owned) = Arc::try_unwrap(ctx) {
         if let Some(summary_mutex) = ctx_owned.summary {
             let agg = summary_mutex
                 .into_inner()
@@ -606,17 +701,19 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
                 options.output_paths.summary_tmp,
             )
             .map_err(|e| format!("フォルダサマリーCSVの書き出しに失敗しました: {}", e))?;
-            Some(pending)
+            (Some(pending), rows)
         } else {
-            None
+            (None, Vec::new())
         }
     } else {
         return Err("内部エラー: 集計結果の回収に失敗しました".to_string());
     };
 
-    if platform::is_interrupted() {
+    if is_user_cancelled(&cancel) {
         return Err("処理が中断されました".to_string());
     }
+
+    emit_stage(WalkStage::Committing);
 
     // 全一時ファイルの書き出し完了後にまとめてリネーム確定する
     detail_pending
@@ -639,6 +736,11 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         false
     };
 
+    if let Some(tx) = &event_tx {
+        let _ = tx.send(WalkEvent::Progress(snapshot_progress(&progress, start)));
+    }
+    emit_stage(WalkStage::Completed);
+
     Ok(WalkStats {
         files: progress.files.load(Ordering::Relaxed),
         dirs: progress.dirs.load(Ordering::Relaxed),
@@ -649,6 +751,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         elapsed: start.elapsed(),
         error_csv_written,
         summary_csv_written,
+        summary_rows,
     })
 }
 
@@ -671,6 +774,7 @@ fn handle_dir_open_error(
     }
     ctx.progress.errors.fetch_add(1, Ordering::Relaxed);
     let err_path = ctx.format_display_path(rel_path);
+    ctx.emit_error(&err_path, &err_msg);
     sender.send_error(err_path, err_msg)?;
     if let Some(summary_mutex) = &ctx.summary {
         let mut agg = summary_mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -708,6 +812,7 @@ fn record_item_error(
         None => dir_rel_path.to_string(),
     };
     let err_path = ctx.format_display_path(&err_rel);
+    ctx.emit_error(&err_path, &err_msg);
     sender.send_error(err_path, err_msg)
 }
 

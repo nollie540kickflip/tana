@@ -18,16 +18,51 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuiInitialConfig {
+    pub target: Option<PathBuf>,
+    pub output: Option<PathBuf>,
+    pub jobs: usize,
+    pub sort: bool,
+    pub absolute: bool,
+    pub max_depth: Option<usize>,
+    pub exclude_patterns: Vec<String>,
+    pub exclude_files: Vec<PathBuf>,
+    pub no_summary: bool,
+}
+
+impl Default for TuiInitialConfig {
+    fn default() -> Self {
+        Self {
+            target: None,
+            output: None,
+            jobs: DEFAULT_JOBS,
+            sort: false,
+            absolute: false,
+            max_depth: None,
+            exclude_patterns: Vec::new(),
+            exclude_files: Vec::new(),
+            no_summary: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     Run(Config),
+    Tui(TuiInitialConfig),
     Help,
 }
 
 pub fn usage() -> &'static str {
     "使い方:
+  filelist                           TUIモードで起動
+  filelist --tui [対象フォルダ] [オプション]
+                                     指定値を初期値としてTUIモードで起動
   filelist <対象フォルダ> [オプション]
+                                     CLIモードで棚卸しを実行
 
 オプション:
+  --tui                  TUIモードで起動（他オプションはフォーム初期値として反映）
   -o <出力.csv>          出力CSVパス（省略時: カレントに inventory_YYYYMMDD_HHMMSS.csv）
   --jobs <N>             並列ワーカー数（既定: 4、範囲: 1〜1024。--sort 時は無視）
   --sort                 単一スレッドで名前順・深さ優先の決定的な順序で出力
@@ -78,9 +113,12 @@ where
     let mut exclude_patterns: Vec<String> = Vec::new();
     let mut exclude_files: Vec<PathBuf> = Vec::new();
     let mut no_summary = false;
+    let mut tui_mode = false;
+    let mut saw_any_arg = false;
     let mut after_double_dash = false;
 
     while let Some(arg) = iter.next() {
+        saw_any_arg = true;
         if after_double_dash {
             positional.push(arg);
             continue;
@@ -92,6 +130,10 @@ where
         }
         if arg == "-h" || arg == "--help" {
             return Ok(CliAction::Help);
+        }
+        if arg == "--tui" {
+            tui_mode = true;
+            continue;
         }
         if arg == "--sort" {
             sort = true;
@@ -183,11 +225,26 @@ where
         positional.push(arg);
     }
 
-    if positional.is_empty() {
-        return Err("対象フォルダを指定してください".to_string());
-    }
     if positional.len() > 1 {
         return Err("対象フォルダは1つだけ指定してください".to_string());
+    }
+
+    if !saw_any_arg || tui_mode {
+        return Ok(CliAction::Tui(TuiInitialConfig {
+            target: positional.pop().map(PathBuf::from),
+            output,
+            jobs,
+            sort,
+            absolute,
+            max_depth,
+            exclude_patterns,
+            exclude_files,
+            no_summary,
+        }));
+    }
+
+    if positional.is_empty() {
+        return Err("対象フォルダを指定してください".to_string());
     }
 
     Ok(CliAction::Run(Config {
@@ -308,9 +365,50 @@ mod tests {
     }
 
     #[test]
+    fn no_args_launches_tui() {
+        assert_eq!(
+            parse_args::<[&str; 0], &str>([]).unwrap(),
+            CliAction::Tui(TuiInitialConfig::default())
+        );
+    }
+
+    #[test]
+    fn tui_flag_prefills_options() {
+        let action = parse_args([
+            "--tui",
+            "./data",
+            "-o",
+            "out.csv",
+            "--jobs=8",
+            "--sort",
+            "--max-depth=2",
+            "--exclude=*.tmp",
+        ])
+        .unwrap();
+        assert_eq!(
+            action,
+            CliAction::Tui(TuiInitialConfig {
+                target: Some(PathBuf::from("./data")),
+                output: Some(PathBuf::from("out.csv")),
+                jobs: 8,
+                sort: true,
+                absolute: false,
+                max_depth: Some(2),
+                exclude_patterns: vec!["*.tmp".to_string()],
+                exclude_files: vec![],
+                no_summary: false,
+            })
+        );
+
+        let tui_only = parse_args(["--tui"]).unwrap();
+        assert_eq!(tui_only, CliAction::Tui(TuiInitialConfig::default()));
+    }
+
+    #[test]
     fn invalid_values_and_errors() {
-        assert!(parse_args::<[&str; 0], &str>([]).is_err());
+        assert!(parse_args(["--sort"]).is_err());
         assert!(parse_args(["a", "b"]).is_err());
+        assert!(parse_args(["--tui", "a", "b"]).is_err());
         assert!(parse_args(["dir", "--jobs", "0"]).is_err());
         assert!(parse_args(["dir", "--jobs=1025"]).is_err());
         assert!(parse_args(["dir", "--jobs=abc"]).is_err());
@@ -329,7 +427,7 @@ mod tests {
         let action = parse_args(["dir", "-o=out.csv"]).unwrap();
         match action {
             CliAction::Run(cfg) => assert_eq!(cfg.output, Some(PathBuf::from("out.csv"))),
-            CliAction::Help => panic!("unexpected Help"),
+            _ => panic!("unexpected action"),
         }
     }
 
@@ -352,7 +450,7 @@ mod tests {
                     vec![PathBuf::from(OsString::from_vec(b"/tmp/\xfe.txt".to_vec()))]
                 );
             }
-            CliAction::Help => panic!("unexpected Help"),
+            _ => panic!("unexpected action"),
         }
     }
 }

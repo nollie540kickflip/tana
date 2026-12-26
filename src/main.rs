@@ -4,6 +4,7 @@ mod filter;
 mod path_util;
 mod platform;
 mod summary;
+mod tui;
 mod walker;
 
 use std::collections::HashSet;
@@ -22,6 +23,15 @@ fn main() -> ExitCode {
         Ok(CliAction::Help) => {
             println!("{}", cli::usage());
             return ExitCode::from(0);
+        }
+        Ok(CliAction::Tui(initial)) => {
+            return match tui::run_tui(initial) {
+                Ok(()) => ExitCode::from(0),
+                Err(err) => {
+                    eprintln!("エラー: {}", err);
+                    ExitCode::from(1)
+                }
+            };
         }
         Ok(CliAction::Run(cfg)) => cfg,
         Err(err) => {
@@ -78,6 +88,8 @@ fn run(config: cli::Config) -> Result<bool, String> {
         filter,
         self_exclude,
         no_summary: config.no_summary,
+        cancel: None,
+        event_tx: None,
     })?;
 
     eprintln!("=== 棚卸し完了 ===");
@@ -124,7 +136,7 @@ fn ends_with_path_separator(path: &Path) -> bool {
     }
 }
 
-fn validate_output_path(output_csv: &Path) -> Result<(), String> {
+pub(crate) fn validate_output_path(output_csv: &Path) -> Result<(), String> {
     if ends_with_path_separator(output_csv) || output_csv.file_name().is_none() {
         return Err(format!(
             "出力先にファイル名がありません: '{}'",
@@ -149,7 +161,7 @@ fn validate_output_path(output_csv: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn build_self_exclude_set(
+pub(crate) fn build_self_exclude_set(
     root_display: &str,
     output_paths: &path_util::OutputPaths,
 ) -> Result<HashSet<String>, String> {
@@ -170,7 +182,7 @@ fn build_self_exclude_set(
     Ok(set)
 }
 
-fn format_human_bytes(bytes: u64) -> String {
+pub(crate) fn format_human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
         return format!("{} B", bytes);

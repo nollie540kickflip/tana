@@ -1,0 +1,515 @@
+pub mod runner;
+pub mod state;
+pub mod theme;
+pub mod views;
+
+use std::io::{self, IsTerminal};
+use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use crate::cli::TuiInitialConfig;
+use crate::tui::runner::{spawn_scan, ScanHandle, ScanMessage};
+use crate::tui::state::{AppState, LogLevel, ResultsState, ResultsTab, RunningState, Screen};
+
+struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+}
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if let Err(e) = execute!(stdout, EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
+        let backend = CrosstermBackend::new(stdout);
+        let terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(e) => {
+                let mut out = io::stdout();
+                let _ = execute!(out, LeaveAlternateScreen);
+                let _ = disable_raw_mode();
+                return Err(e);
+            }
+        };
+        Ok(Self { terminal })
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _ = self.terminal.show_cursor();
+    }
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        prev(info);
+    }));
+}
+
+pub fn run_tui(initial: TuiInitialConfig) -> Result<(), String> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(
+            "TUIモードは対話的ターミナル(TTY)上で実行してください（CLIモードは `filelist <対象フォルダ>` を指定）"
+                .to_string(),
+        );
+    }
+    install_panic_hook();
+    let mut guard =
+        TerminalGuard::enter().map_err(|e| format!("TUI の初期化に失敗しました: {}", e))?;
+
+    let mut state = AppState::new(initial);
+    let mut active_scan: Option<ScanHandle> = None;
+
+    while !state.should_quit {
+        // 1. バックグラウンドスキャンからのメッセージをドレイン
+        drain_scan_messages(&mut state, &mut active_scan);
+
+        // 2. スピナー・経過時間更新
+        if let Some(running) = &mut state.running {
+            running.tick();
+        }
+
+        // 3. 描画
+        guard
+            .terminal
+            .draw(|frame| views::render(frame, &state))
+            .map_err(|e| format!("画面描画に失敗しました: {}", e))?;
+
+        // 4. キー入力ポーリング（50ms）
+        if event::poll(Duration::from_millis(50))
+            .map_err(|e| format!("イベント待機に失敗しました: {}", e))?
+        {
+            if let Event::Key(key) = event::read()
+                .map_err(|e| format!("キー入力の読み取りに失敗しました: {}", e))?
+            {
+                if key.kind == KeyEventKind::Press {
+                    handle_key(&mut state, &mut active_scan, key);
+                }
+            }
+        }
+    }
+
+    // 終了時に実行中スキャンがあればキャンセルしてクリーンに回収
+    if let Some(handle) = active_scan.take() {
+        handle.cancel();
+        drop(handle);
+    }
+
+    Ok(())
+}
+
+fn drain_scan_messages(state: &mut AppState, active_scan: &mut Option<ScanHandle>) {
+    let mut finished_result = None;
+    let mut disconnected = false;
+
+    if let Some(handle) = active_scan.as_ref() {
+        loop {
+            match handle.rx.try_recv() {
+                Ok(ScanMessage::Walk(ev)) => {
+                    if let Some(running) = &mut state.running {
+                        running.apply_event(ev);
+                    }
+                }
+                Ok(ScanMessage::Finished(res)) => {
+                    finished_result = Some(res);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(res) = finished_result {
+        let _ = active_scan.take();
+        match res {
+            Ok(outcome) => {
+                let (errors, overflow) = state
+                    .running
+                    .take()
+                    .map(|r| (r.collected_errors, r.error_overflow))
+                    .unwrap_or_default();
+                state.results = Some(ResultsState::new(
+                    outcome.stats,
+                    outcome.output_paths,
+                    outcome.target_display,
+                    errors,
+                    overflow,
+                ));
+                state.screen = Screen::Results;
+            }
+            Err(err) => {
+                if let Some(running) = &mut state.running {
+                    running.mark_failed(err);
+                }
+            }
+        }
+    } else if disconnected {
+        let _ = active_scan.take();
+        if let Some(running) = &mut state.running {
+            if running.fatal_error.is_none() {
+                running.mark_failed("スキャンスレッドが予期せず終了しました".to_string());
+            }
+        }
+    }
+}
+
+fn handle_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>, key: KeyEvent) {
+    match state.screen {
+        Screen::Config => handle_config_key(state, active_scan, key),
+        Screen::Running => handle_running_key(state, active_scan, key),
+        Screen::Results => handle_results_key(state, key),
+    }
+}
+
+fn handle_config_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>, key: KeyEvent) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('c') if ctrl => {
+            state.should_quit = true;
+            return;
+        }
+        KeyCode::Esc => {
+            state.should_quit = true;
+            return;
+        }
+        KeyCode::Char('r') if ctrl => {
+            state.config_form.reset();
+            return;
+        }
+        KeyCode::F(5) => {
+            start_scan_from_form(state, active_scan);
+            return;
+        }
+        KeyCode::Char('s') if ctrl => {
+            start_scan_from_form(state, active_scan);
+            return;
+        }
+        KeyCode::Tab => {
+            state.config_form.focused = state.config_form.focused.next();
+            return;
+        }
+        KeyCode::BackTab => {
+            state.config_form.focused = state.config_form.focused.prev();
+            return;
+        }
+        KeyCode::Down if !state.config_form.focused.is_multiline() => {
+            state.config_form.focused = state.config_form.focused.next();
+            return;
+        }
+        KeyCode::Up if !state.config_form.focused.is_multiline() => {
+            state.config_form.focused = state.config_form.focused.prev();
+            return;
+        }
+        _ => {}
+    }
+
+    state.config_form.status_notice = None;
+
+    if state.config_form.focused.is_checkbox() {
+        match key.code {
+            KeyCode::Char(' ') | KeyCode::Enter => state.config_form.toggle_focused_checkbox(),
+            KeyCode::Char('q') => state.should_quit = true,
+            _ => {}
+        }
+        return;
+    }
+
+    if state.config_form.focused.is_text() {
+        let multiline = state.config_form.focused.is_multiline();
+        match key.code {
+            KeyCode::Enter => {
+                if multiline {
+                    if let Some(f) = state.config_form.active_text_field_mut() {
+                        f.insert_char('\n');
+                    }
+                } else {
+                    state.config_form.focused = state.config_form.focused.next();
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.backspace();
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.delete();
+                }
+            }
+            KeyCode::Left => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.move_left();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.move_right();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.home();
+                }
+            }
+            KeyCode::End => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.end();
+                }
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                if let Some(f) = state.config_form.active_text_field_mut() {
+                    f.insert_char(ch);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn start_scan_from_form(state: &mut AppState, active_scan: &mut Option<ScanHandle>) {
+    match state.config_form.to_config() {
+        Ok(cfg) => {
+            state.running = Some(RunningState::new(&cfg));
+            *active_scan = Some(spawn_scan(cfg));
+            state.screen = Screen::Running;
+        }
+        Err(err) => {
+            state.config_form.status_notice = Some(format!("入力エラー: {}", err));
+        }
+    }
+}
+
+fn handle_running_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>, key: KeyEvent) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let Some(running) = &mut state.running else {
+        return;
+    };
+
+    match key.code {
+        KeyCode::Char('f') => {
+            running.errors_only = !running.errors_only;
+        }
+        KeyCode::Char('c') if ctrl => {
+            if running.fatal_error.is_some() {
+                state.should_quit = true;
+            } else if !running.abort_requested {
+                running.abort_requested = true;
+                running.push_log(LogLevel::Warn, "中断リクエストを送信しました...".to_string());
+                if let Some(handle) = active_scan.as_ref() {
+                    handle.cancel();
+                }
+            }
+        }
+        KeyCode::Char('c') => {
+            if running.fatal_error.is_none() && !running.abort_requested {
+                running.abort_requested = true;
+                running.push_log(LogLevel::Warn, "中断リクエストを送信しました...".to_string());
+                if let Some(handle) = active_scan.as_ref() {
+                    handle.cancel();
+                }
+            }
+        }
+        KeyCode::Enter | KeyCode::Esc if running.fatal_error.is_some() => {
+            state.running = None;
+            state.screen = Screen::Config;
+        }
+        KeyCode::Char('q') => {
+            if let Some(handle) = active_scan.as_ref() {
+                handle.cancel();
+            }
+            state.should_quit = true;
+        }
+        _ => {}
+    }
+}
+
+fn handle_results_key(state: &mut AppState, key: KeyEvent) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == KeyCode::Char('c') {
+        state.should_quit = true;
+        return;
+    }
+
+    let Some(res) = &mut state.results else {
+        return;
+    };
+
+    if res.filter_active {
+        match key.code {
+            KeyCode::Enter => {
+                res.filter_active = false;
+            }
+            KeyCode::Esc => {
+                res.filter_active = false;
+                res.filter_query.clear();
+                res.rebuild_views();
+            }
+            KeyCode::Backspace => {
+                res.filter_query.pop();
+                res.rebuild_views();
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                res.filter_query.push(ch);
+                res.rebuild_views();
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Char('q') => state.should_quit = true,
+        KeyCode::Char('n') => {
+            state.screen = Screen::Config;
+        }
+        KeyCode::Char('/') => {
+            res.filter_active = true;
+        }
+        KeyCode::Esc => {
+            if !res.filter_query.is_empty() {
+                res.filter_query.clear();
+                res.rebuild_views();
+            }
+        }
+        KeyCode::Char('s') => {
+            if res.tab == ResultsTab::Summary {
+                res.cycle_sort();
+            }
+        }
+        KeyCode::Char('1') => res.select_tab(ResultsTab::Summary),
+        KeyCode::Char('2') => res.select_tab(ResultsTab::Errors),
+        KeyCode::Char('3') => res.select_tab(ResultsTab::OutputFiles),
+        KeyCode::Char('j') | KeyCode::Down => res.move_selection(1),
+        KeyCode::Char('k') | KeyCode::Up => res.move_selection(-1),
+        KeyCode::PageDown => res.move_selection(10),
+        KeyCode::PageUp => res.move_selection(-10),
+        KeyCode::Home | KeyCode::Char('g') => res.selected_index = 0,
+        KeyCode::End | KeyCode::Char('G') => {
+            let len = res.current_len();
+            res.selected_index = len.saturating_sub(1);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    use super::*;
+    use crate::cli::Config;
+    use crate::path_util::derive_output_paths;
+    use crate::summary::FolderSummaryRow;
+    use crate::tui::state::ErrorRecord;
+    use crate::walker::WalkStats;
+
+    fn render_to_string(state: &AppState, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| views::render(f, state)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn renders_all_three_screens_without_panic() {
+        // 1. Config screen (120x36 & 80x24)
+        let mut state = AppState::new(TuiInitialConfig::default());
+        let cfg_screen = render_to_string(&state, 120, 36);
+        assert!(cfg_screen.contains("Inventory Configuration"));
+        assert!(cfg_screen.contains("Scan Properties"));
+        assert!(cfg_screen.contains("Validation"));
+        let _small = render_to_string(&state, 80, 24);
+        let tiny = render_to_string(&state, 50, 12);
+        assert!(tiny.contains("too small"));
+
+        // 2. Running screen
+        let cfg = Config {
+            target: PathBuf::from("."),
+            output: None,
+            jobs: 4,
+            sort: false,
+            absolute: false,
+            max_depth: None,
+            exclude_patterns: vec![],
+            exclude_files: vec![],
+            no_summary: false,
+        };
+        state.running = Some(RunningState::new(&cfg));
+        state.screen = Screen::Running;
+        let run_screen = render_to_string(&state, 120, 36);
+        assert!(run_screen.contains("Execution Pipeline"));
+        assert!(run_screen.contains("Live Counters"));
+        assert!(run_screen.contains("Live Stream Output"));
+
+        // 3. Results screen
+        let stats = WalkStats {
+            files: 42,
+            dirs: 5,
+            links: 1,
+            total_bytes: 1024 * 1024,
+            errors: 1,
+            excluded: 3,
+            elapsed: Duration::from_millis(520),
+            error_csv_written: true,
+            summary_csv_written: true,
+            summary_rows: vec![FolderSummaryRow {
+                display_path: ".".to_string(),
+                depth: 0,
+                total_bytes: 1024 * 1024,
+                direct_bytes: 256 * 1024,
+                total_files: 42,
+                total_dirs: 5,
+                latest_mtime: None,
+                total_errors: 1,
+            }],
+        };
+        let out_paths = derive_output_paths(&PathBuf::from("out.csv"), 1);
+        state.results = Some(ResultsState::new(
+            stats,
+            out_paths,
+            "/work/sample".to_string(),
+            vec![ErrorRecord {
+                path: "secret".to_string(),
+                message: "Permission denied".to_string(),
+            }],
+            false,
+        ));
+        state.screen = Screen::Results;
+        let res_screen = render_to_string(&state, 120, 36);
+        assert!(res_screen.contains("Folder Summary"));
+        assert!(res_screen.contains("Selection Metadata"));
+        assert!(res_screen.contains("1.00 MB"));
+    }
+}
