@@ -6,18 +6,18 @@ CLI モードの実行例、全オプション、出力 CSV の列仕様、終�
 
 ## 1. CLI 使い方例
 
-以下は PowerShell での実行例です（`filelist.exe` がカレントディレクトリにある想定。PATH が通っている場合は `filelist` のみで実行できます）。PowerShell では空白を含むパスや `*`・`?` を含む除外パターンを必ず引用符（`"` または `'`）で囲んでください。
+以下は PowerShell での実行例です（`tana.exe` がカレントディレクトリにある想定。PATH が通っている場合は `tana` のみで実行できます）。PowerShell では空白を含むパスや `*`・`?` を含む除外パターンを必ず引用符（`"` または `'`）で囲んでください。
 
 ### ローカルフォルダを棚卸しする
 
 ```powershell
-.\filelist.exe C:\Work\ShareData -o D:\reports\sharedata.csv
+.\tana.exe C:\Work\ShareData -o D:\reports\sharedata.csv
 ```
 
 ### ファイルサーバー（UNC パス）を棚卸しする
 
 ```powershell
-.\filelist.exe \\fileserver\share\project -o D:\reports\project.csv --jobs 8
+.\tana.exe \\fileserver\share\project -o D:\reports\project.csv --jobs 8
 ```
 
 並列数（`--jobs`）はまず既定の `4` で試し、ファイルサーバーの負荷を見ながら必要に応じて増やしてください。
@@ -26,10 +26,10 @@ CLI モードの実行例、全オプション、出力 CSV の列仕様、終�
 
 ```powershell
 # コマンドラインで複数指定
-.\filelist.exe C:\Work\ShareData -o D:\reports\sharedata.csv --exclude "*.tmp" --exclude "node_modules" --exclude "archive/*"
+.\tana.exe C:\Work\ShareData -o D:\reports\sharedata.csv --exclude "*.tmp" --exclude "node_modules" --exclude "archive/*"
 
 # 除外リストファイルを使用（--exclude との併用・複数ファイル指定も可）
-.\filelist.exe C:\Work\ShareData -o D:\reports\sharedata.csv --exclude-file .\ignore.txt
+.\tana.exe C:\Work\ShareData -o D:\reports\sharedata.csv --exclude-file .\ignore.txt
 ```
 
 `ignore.txt` の記述例:
@@ -46,7 +46,7 @@ temp/cache/*
 ### 前回の結果と比較するため出力順を固定する（`--sort`）
 
 ```powershell
-.\filelist.exe C:\Work\ShareData -o D:\reports\sharedata_20261220.csv --sort
+.\tana.exe C:\Work\ShareData -o D:\reports\sharedata_20261220.csv --sort
 ```
 
 単一スレッドでフォルダ内名前順・深さ優先の決定的な順序に揃うため、定期棚卸し結果の diff 確認に向いています。ただし単一スレッドで逐次探索するため、SMB 越しでは既定の並列モードより遅くなる場合があります。
@@ -54,7 +54,7 @@ temp/cache/*
 ### 浅い階層だけ把握する（`--max-depth`）
 
 ```powershell
-.\filelist.exe \\fileserver\share -o D:\reports\top2.csv --max-depth 2
+.\tana.exe \\fileserver\share -o D:\reports\top2.csv --max-depth 2
 ```
 
 ルート直下（階層 `1`）とその直下（階層 `2`）までを一覧化します。
@@ -62,7 +62,7 @@ temp/cache/*
 ### 相対パスではなくフルパスで出力する（`--absolute`）
 
 ```powershell
-.\filelist.exe \\fileserver\share\project -o D:\reports\project_abs.csv --absolute
+.\tana.exe \\fileserver\share\project -o D:\reports\project_abs.csv --absolute
 ```
 
 複数フォルダの棚卸し結果を後から 1 つのシートに結合したい場合に便利です。
@@ -72,9 +72,9 @@ temp/cache/*
 ## 2. オプション一覧
 
 ```text
-filelist                              # TUI モードで起動
-filelist --tui [対象フォルダ] [オプション]  # 初期値付きで TUI モードを起動
-filelist <対象フォルダ> [オプション]        # CLI モードで棚卸しを実行
+tana                              # TUI モードで起動
+tana --tui [対象フォルダ] [オプション]  # 初期値付きで TUI モードを起動
+tana <対象フォルダ> [オプション]        # CLI モードで棚卸しを実行
 ```
 
 | オプション | 既定値 | 説明 |
@@ -94,7 +94,7 @@ filelist <対象フォルダ> [オプション]        # CLI モードで棚卸�
 **引数の書き方**:
 - 長いオプションは `--opt value` と `--opt=value` の両方に対応しています（例: `--jobs 8` / `--jobs=8`）。
 - `-o` は `-o value`・`-ovalue`・`-o=value` のすべてに対応しています。
-- `--` 以降の引数はオプションではなく位置引数として扱われます（`-` で始まるフォルダ名向け。例: `.\filelist.exe -o out.csv -- -archive`）。
+- `--` 以降の引数はオプションではなく位置引数として扱われます（`-` で始まるフォルダ名向け。例: `.\tana.exe -o out.csv -- -archive`）。
 
 ---
 

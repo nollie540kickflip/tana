@@ -1,6 +1,6 @@
 # TUI 操作ガイド
 
-`filelist` は、Tokyo Night テーマ（Ratatui）のインタラクティブな TUI（ターミナル UI）を備えています。設定入力からリアルタイム進捗、フォルダ別容量サマリーの確認までを端末上で完結できます。
+`tana` は、Tokyo Night テーマ（Ratatui）のインタラクティブな TUI（ターミナル UI）を備えています。設定入力からリアルタイム進捗、フォルダ別容量サマリーの確認までを端末上で完結できます。
 
 ---
 
@@ -8,10 +8,10 @@
 
 ```powershell
 # 引数なしで TUI を起動
-.\filelist.exe
+.\tana.exe
 
 # 初期値をプリフィルして TUI を起動
-.\filelist.exe --tui C:\Work\ShareData -o D:\reports\share.csv --jobs 8
+.\tana.exe --tui C:\Work\ShareData -o D:\reports\share.csv --jobs 8
 ```
 
 - **対象フォルダを直接指定した場合**（`--tui` なし）は、従来の CLI モードとして実行されます。
@@ -24,7 +24,7 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Config : filelist / filelist --tui
+    [*] --> Config : tana / tana --tui
     Config --> Running : [F5 / Ctrl+S] Start Scan
     Config --> [*] : [Esc / Ctrl+C] Quit
 

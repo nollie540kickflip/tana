@@ -1,6 +1,6 @@
 # 開発者ガイド（アーキテクチャ・デザイン・ビルド）
 
-`filelist` の内部構成、TUI と探索エンジンの連携設計、Penpot デザインシステム対応、およびビルド・テスト手順をまとめています。
+`tana` の内部構成、TUI と探索エンジンの連携設計、Penpot デザインシステム対応、およびビルド・テスト手順をまとめています。
 
 ---
 
@@ -102,7 +102,7 @@ TUI のビジュアルは Penpot の **「Ratatui TUI Design Kit」（Tokyo Nigh
 cargo build --release
 ```
 
-生成物: `target/release/filelist`（Windows では `target\release\filelist.exe`）
+生成物: `target/release/tana`（Windows では `target\release\tana.exe`）
 
 ### テストと静的解析
 
@@ -127,7 +127,7 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-生成物: `target/x86_64-pc-windows-gnu/release/filelist.exe`
+生成物: `target/x86_64-pc-windows-gnu/release/tana.exe`
 
 ---
 

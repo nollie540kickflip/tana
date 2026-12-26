@@ -15,7 +15,7 @@ impl TempDir {
     fn new(label: &str) -> Self {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "filelist_integ_{}_{}_{}",
+            "tana_integ_{}_{}_{}",
             label,
             std::process::id(),
             id
@@ -37,7 +37,7 @@ impl Drop for TempDir {
 }
 
 fn bin_cmd() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_filelist"))
+    Command::new(env!("CARGO_BIN_EXE_tana"))
 }
 
 fn read_csv_rows(path: &Path) -> Vec<Vec<String>> {
@@ -122,7 +122,7 @@ fn basic_tree_bom_crlf_summary_and_exit_0() {
         .arg("-o")
         .arg(&out_csv)
         .output()
-        .expect("failed to execute filelist");
+        .expect("failed to execute tana");
 
     assert_eq!(
         output.status.code(),
@@ -589,7 +589,7 @@ fn nonexistent_target_and_bad_args_exit_1() {
     // --help は stdout に出して 0
     let help_out = bin_cmd().arg("--help").output().unwrap();
     assert_eq!(help_out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&help_out.stdout).contains("filelist"));
+    assert!(String::from_utf8_lossy(&help_out.stdout).contains("tana"));
 }
 
 #[cfg(unix)]

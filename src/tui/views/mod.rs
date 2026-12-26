@@ -63,7 +63,7 @@ pub fn render_header(
 
     let left = Line::from(vec![
         Span::styled(
-            " ◆ filelist ",
+            " ◆ tana ",
             Style::default()
                 .fg(theme::ACCENT_BLUE)
                 .add_modifier(Modifier::BOLD),
@@ -151,6 +151,6 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
     ];
     let p = Paragraph::new(msg)
         .alignment(Alignment::Center)
-        .block(theme::panel_block("filelist", true));
+        .block(theme::panel_block("tana", true));
     frame.render_widget(p, area);
 }

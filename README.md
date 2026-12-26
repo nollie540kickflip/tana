@@ -1,4 +1,4 @@
-# filelist
+# tana
 
 Windows / Linux 向けのファイル棚卸し **TUI / CLI** ツールです。ローカルフォルダやファイルサーバー（SMB・UNC パス）配下のファイル・フォルダを高速に一覧化し、Excel でそのまま開いて集計できる CSV（UTF-8 BOM 付き・CRLF）を出力します。
 
@@ -19,10 +19,10 @@ Windows / Linux 向けのファイル棚卸し **TUI / CLI** ツールです。�
 
 ```powershell
 # 引数なしで TUI を起動
-.\filelist.exe
+.\tana.exe
 
 # 対象フォルダやオプションを初期値として TUI を起動
-.\filelist.exe --tui C:\Work\ShareData --jobs 8
+.\tana.exe --tui C:\Work\ShareData --jobs 8
 ```
 
 1. **設定画面**で対象フォルダ等を入力し、`F5`（または `Ctrl+S`）でスキャン開始
@@ -33,10 +33,10 @@ Windows / Linux 向けのファイル棚卸し **TUI / CLI** ツールです。�
 
 ```powershell
 # 棚卸しを実行（-o 省略時はカレントに inventory_YYYYMMDD_HHMMSS.csv を生成）
-.\filelist.exe C:\Work\ShareData
+.\tana.exe C:\Work\ShareData
 
 # 出力先・並列数を指定して実行
-.\filelist.exe \\fileserver\share\project -o D:\reports\project.csv --jobs 8
+.\tana.exe \\fileserver\share\project -o D:\reports\project.csv --jobs 8
 ```
 
 出力される CSV（UTF-8 BOM 付き・CRLF）はエクスプローラーからダブルクリックして Excel でそのまま開けます：

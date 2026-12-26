@@ -55,10 +55,10 @@ pub enum CliAction {
 
 pub fn usage() -> &'static str {
     "使い方:
-  filelist                           TUIモードで起動
-  filelist --tui [対象フォルダ] [オプション]
+  tana                           TUIモードで起動
+  tana --tui [対象フォルダ] [オプション]
                                      指定値を初期値としてTUIモードで起動
-  filelist <対象フォルダ> [オプション]
+  tana <対象フォルダ> [オプション]
                                      CLIモードで棚卸しを実行
 
 オプション:

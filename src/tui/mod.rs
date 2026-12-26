@@ -65,7 +65,7 @@ fn install_panic_hook() {
 pub fn run_tui(initial: TuiInitialConfig) -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(
-            "TUIモードは対話的ターミナル(TTY)上で実行してください（CLIモードは `filelist <対象フォルダ>` を指定）"
+            "TUIモードは対話的ターミナル(TTY)上で実行してください（CLIモードは `tana <対象フォルダ>` を指定）"
                 .to_string(),
         );
     }

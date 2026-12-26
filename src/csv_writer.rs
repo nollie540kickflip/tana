@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn atomic_writer_commit_and_drop_cleanup() {
-        let dir = std::env::temp_dir().join(format!("filelist_csv_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tana_csv_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
 
         // commit成功ケース

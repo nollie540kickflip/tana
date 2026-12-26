@@ -1,10 +1,10 @@
 [package]
-name = "filelist"
+name = "tana"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "filelist"
+name = "tana"
 path = "src/main.rs"
 
 [dependencies]
