@@ -114,7 +114,9 @@ fn basic_tree_bom_crlf_summary_and_exit_0() {
     write_file(&root.join("日本語フォルダ/資料.TXT"), b"0123456789"); // 10 bytes, ext="txt"
     fs::create_dir_all(root.join("empty_dir")).unwrap();
     fs::create_dir_all(root.join("nested/deep")).unwrap();
-    write_file(&root.join("nested/deep/leaf."), b"xy"); // 2 bytes, ext=""
+    // Windows の通常ファイル作成 API は末尾ドットを除去するため、Windows では "leaf" を使用する
+    let leaf_name = if cfg!(windows) { "leaf" } else { "leaf." };
+    write_file(&root.join("nested/deep").join(leaf_name), b"xy"); // 2 bytes, ext=""
 
     let out_csv = out_dir.join("result.csv");
     let output = bin_cmd()
@@ -187,7 +189,7 @@ fn basic_tree_bom_crlf_summary_and_exit_0() {
     assert_eq!(by_path[&jp_file][3], "2");
     assert_eq!(by_path[&jp_file][4], "10");
 
-    let deep_file = format!("nested{}deep{}leaf.", sep, sep);
+    let deep_file = format!("nested{}deep{}{}", sep, sep, leaf_name);
     assert_eq!(by_path[&deep_file][2], "");
     assert_eq!(by_path[&deep_file][3], "3");
     assert_eq!(by_path[&deep_file][4], "2");
@@ -253,7 +255,11 @@ fn sort_order_and_parallel_equivalence() {
     write_file(&root.join("z.txt"), b"1");
     write_file(&root.join("a.txt"), b"22");
     write_file(&root.join("B.txt"), b"333");
-    write_file(&root.join("b.txt"), b"4444");
+    // Windows (NTFS) や macOS (APFS) の大文字小文字非区別 FS では B.txt と b.txt が同一ファイルになる
+    let case_sensitive = !root.join("b.txt").exists();
+    if case_sensitive {
+        write_file(&root.join("b.txt"), b"4444");
+    }
     write_file(&root.join("DirA/sub_z.txt"), b"5");
     write_file(&root.join("DirA/sub_a.txt"), b"66");
     write_file(&root.join("dirb/c.txt"), b"777");
@@ -287,17 +293,18 @@ fn sort_order_and_parallel_equivalence() {
     let sort_rows = read_csv_rows(&sort_csv);
     let sep = if cfg!(windows) { "\\" } else { "/" };
     let actual_order: Vec<String> = sort_rows[1..].iter().map(|r| r[1].clone()).collect();
-    let expected_order = vec![
-        "a.txt".to_string(),
-        "B.txt".to_string(),
-        "b.txt".to_string(),
+    let mut expected_order = vec!["a.txt".to_string(), "B.txt".to_string()];
+    if case_sensitive {
+        expected_order.push("b.txt".to_string());
+    }
+    expected_order.extend([
         "DirA".to_string(),
         format!("DirA{}sub_a.txt", sep),
         format!("DirA{}sub_z.txt", sep),
         "dirb".to_string(),
         format!("dirb{}c.txt", sep),
         "z.txt".to_string(),
-    ];
+    ]);
     assert_eq!(actual_order, expected_order);
 
     // 明細集合の一致
