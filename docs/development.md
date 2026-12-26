@@ -129,6 +129,20 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 生成物: `target/x86_64-pc-windows-gnu/release/tana.exe`
 
+### GitHub Actions（CI・自動リリース）
+
+- **CI（`.github/workflows/ci.yml`）**: `main` への push および Pull Request 時に、`cargo fmt --all -- --check`（Linux）と `cargo clippy --all-targets --locked -- -D warnings` / `cargo test --locked`（Linux / Windows / macOS Apple Silicon）を自動実行します。
+- **リリースビルド（`.github/workflows/release.yml`）**: `v*` 形式のタグを push すると、以下の 3 プラットフォーム向けバイナリを並列ビルドし、`SHA256SUMS.txt` とともに GitHub Releases へ自動公開します（`-` を含むタグは Pre-release 扱い）。
+  - Windows (x86_64): `tana-<tag>-x86_64-pc-windows-msvc.zip`（静的 CRT リンク）
+  - macOS (Apple Silicon): `tana-<tag>-aarch64-apple-darwin.tar.gz`
+  - Linux (x86_64): `tana-<tag>-x86_64-unknown-linux-musl.tar.gz`（musl 静的リンク）
+
+```bash
+# タグを作成してリリースワークフローを起動する例
+git tag v0.2.0
+git push origin v0.2.0
+```
+
 ---
 
 ## 5. 検証状況
