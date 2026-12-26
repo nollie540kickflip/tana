@@ -23,7 +23,7 @@ jobs:
             bin_name: tana.exe
             archive_ext: zip
             rustflags: "-C target-feature=+crt-static"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             bin_name: tana
             archive_ext: tar.gz
