@@ -19,10 +19,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &RunningState) {
         .direction(Direction::Vertical)
         .spacing(1)
         .constraints([
-            Constraint::Length(6), // Top Batch Status & Progress
+            Constraint::Length(6),  // Top Batch Status & Progress
             Constraint::Length(11), // Middle: Pipeline + Live Counters
-            Constraint::Min(6),    // Bottom: Live Stream Output
-            Constraint::Length(1), // Footer
+            Constraint::Min(6),     // Bottom: Live Stream Output
+            Constraint::Length(1),  // Footer
         ])
         .split(area);
 
@@ -80,10 +80,8 @@ fn render_top_progress(frame: &mut Frame, area: Rect, state: &RunningState) {
         SPINNER_FRAMES[state.spinner_tick % SPINNER_FRAMES.len()]
     };
     let elapsed_str = format_duration(state.snapshot.elapsed);
-    let target_trim = theme::truncate_path_left(
-        &state.target_label,
-        area.width.saturating_sub(42) as usize,
-    );
+    let target_trim =
+        theme::truncate_path_left(&state.target_label, area.width.saturating_sub(42) as usize);
     let title = format!("{} Running Inventory: {}", spinner, target_trim);
 
     let block = theme::panel_block(title, state.fatal_error.is_none()).title_top(
@@ -125,7 +123,10 @@ fn render_top_progress(frame: &mut Frame, area: Rect, state: &RunningState) {
     };
     let total_items = state.snapshot.files + state.snapshot.dirs + state.snapshot.links;
     let gauge_label = if let Some(err) = &state.fatal_error {
-        format!("Stopped: {}", theme::truncate_width(err, area.width.saturating_sub(14) as usize))
+        format!(
+            "Stopped: {}",
+            theme::truncate_width(err, area.width.saturating_sub(14) as usize)
+        )
     } else {
         format!(
             "{} items scanned  ({})",
@@ -198,9 +199,24 @@ fn render_pipeline(frame: &mut Frame, area: Rect, state: &RunningState) {
                     theme::BG_HIGHLIGHT,
                 )
             }
-            StepStatus::Queued => ("○", "     —  QUEUED ".to_string(), theme::FG_MUTED, theme::BG_TERMINAL),
-            StepStatus::Failed => ("×", "     —  FAILED ".to_string(), theme::ACCENT_RED, theme::BG_TERMINAL),
-            StepStatus::Aborted => ("×", "     —  ABORTED".to_string(), theme::ACCENT_YELLOW, theme::BG_TERMINAL),
+            StepStatus::Queued => (
+                "○",
+                "     —  QUEUED ".to_string(),
+                theme::FG_MUTED,
+                theme::BG_TERMINAL,
+            ),
+            StepStatus::Failed => (
+                "×",
+                "     —  FAILED ".to_string(),
+                theme::ACCENT_RED,
+                theme::BG_TERMINAL,
+            ),
+            StepStatus::Aborted => (
+                "×",
+                "     —  ABORTED".to_string(),
+                theme::ACCENT_YELLOW,
+                theme::BG_TERMINAL,
+            ),
         };
 
         let label_max = inner.width.saturating_sub(24) as usize;
@@ -246,7 +262,11 @@ fn render_counters(frame: &mut Frame, area: Rect, state: &RunningState) {
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Length(4), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(4),
+            Constraint::Length(4),
+            Constraint::Min(1),
+        ])
         .split(inner);
 
     let top_cols = Layout::default()
@@ -329,9 +349,7 @@ fn render_counter_card(
     let lines = vec![
         Line::from(Span::styled(
             format!(" {}", big_value),
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             format!(" {}", subtext),
@@ -383,11 +401,12 @@ fn render_logs(frame: &mut Frame, area: Rect, state: &RunningState) {
             ),
             Span::styled(
                 format!("{} ", lvl_str),
-                Style::default()
-                    .fg(lvl_color)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(lvl_color).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(entry.message.as_str(), Style::default().fg(theme::FG_PRIMARY)),
+            Span::styled(
+                entry.message.as_str(),
+                Style::default().fg(theme::FG_PRIMARY),
+            ),
         ]));
     }
 

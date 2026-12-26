@@ -16,7 +16,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use crate::cli::TuiInitialConfig;
-use crate::tui::runner::{spawn_scan, ScanHandle, ScanMessage};
+use crate::tui::runner::{spawn_scan, ScanHandle};
 use crate::tui::state::{AppState, LogLevel, ResultsState, ResultsTab, RunningState, Screen};
 
 struct TerminalGuard {
@@ -75,32 +75,51 @@ pub fn run_tui(initial: TuiInitialConfig) -> Result<(), String> {
 
     let mut state = AppState::new(initial);
     let mut active_scan: Option<ScanHandle> = None;
+    let mut dirty = true;
 
     while !state.should_quit {
         // 1. バックグラウンドスキャンからのメッセージをドレイン
-        drain_scan_messages(&mut state, &mut active_scan);
-
-        // 2. スピナー・経過時間更新
-        if let Some(running) = &mut state.running {
-            running.tick();
+        if drain_scan_messages(&mut state, &mut active_scan) {
+            dirty = true;
         }
 
-        // 3. 描画
-        guard
-            .terminal
-            .draw(|frame| views::render(frame, &state))
-            .map_err(|e| format!("画面描画に失敗しました: {}", e))?;
-
-        // 4. キー入力ポーリング（50ms）
-        if event::poll(Duration::from_millis(50))
-            .map_err(|e| format!("イベント待機に失敗しました: {}", e))?
-        {
-            if let Event::Key(key) = event::read()
-                .map_err(|e| format!("キー入力の読み取りに失敗しました: {}", e))?
-            {
-                if key.kind == KeyEventKind::Press {
-                    handle_key(&mut state, &mut active_scan, key);
+        // 2. スキャン実行中のみスピナー・経過時間更新して再描画
+        if state.screen == Screen::Running {
+            if let Some(running) = &mut state.running {
+                if running.fatal_error.is_none() {
+                    running.tick();
+                    dirty = true;
                 }
+            }
+        }
+
+        // 3. 変更があるときだけ描画（アイドル時の不要な再描画・CPU/I/O浪費を防止）
+        if dirty {
+            guard
+                .terminal
+                .draw(|frame| views::render(frame, &mut state))
+                .map_err(|e| format!("画面描画に失敗しました: {}", e))?;
+            dirty = false;
+        }
+
+        // 4. キー・リサイズイベント待機
+        let poll_timeout = if state.screen == Screen::Running {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(200)
+        };
+        if event::poll(poll_timeout).map_err(|e| format!("イベント待機に失敗しました: {}", e))?
+        {
+            match event::read().map_err(|e| format!("キー入力の読み取りに失敗しました: {}", e))?
+            {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    handle_key(&mut state, &mut active_scan, key);
+                    dirty = true;
+                }
+                Event::Resize(_, _) => {
+                    dirty = true;
+                }
+                _ => {}
             }
         }
     }
@@ -114,27 +133,33 @@ pub fn run_tui(initial: TuiInitialConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn drain_scan_messages(state: &mut AppState, active_scan: &mut Option<ScanHandle>) {
+fn drain_scan_messages(state: &mut AppState, active_scan: &mut Option<ScanHandle>) -> bool {
+    let mut changed = false;
     let mut finished_result = None;
     let mut disconnected = false;
 
     if let Some(handle) = active_scan.as_ref() {
-        loop {
-            match handle.rx.try_recv() {
-                Ok(ScanMessage::Walk(ev)) => {
+        while let Ok(ev) = handle.walk_rx.try_recv() {
+            if let Some(running) = &mut state.running {
+                running.apply_event(ev);
+                changed = true;
+            }
+        }
+        match handle.result_rx.try_recv() {
+            Ok(res) => {
+                // 完了前に積まれた残余イベントも回収
+                while let Ok(ev) = handle.walk_rx.try_recv() {
                     if let Some(running) = &mut state.running {
                         running.apply_event(ev);
                     }
                 }
-                Ok(ScanMessage::Finished(res)) => {
-                    finished_result = Some(res);
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
+                finished_result = Some(res);
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                disconnected = true;
+                changed = true;
             }
         }
     }
@@ -171,6 +196,8 @@ fn drain_scan_messages(state: &mut AppState, active_scan: &mut Option<ScanHandle
             }
         }
     }
+
+    changed
 }
 
 fn handle_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>, key: KeyEvent) {
@@ -227,7 +254,10 @@ fn handle_config_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>,
 
     if state.config_form.focused.is_checkbox() {
         match key.code {
-            KeyCode::Char(' ') | KeyCode::Enter => state.config_form.toggle_focused_checkbox(),
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                state.config_form.toggle_focused_checkbox();
+                state.config_form.refresh_validation();
+            }
             KeyCode::Char('q') => state.should_quit = true,
             _ => {}
         }
@@ -236,11 +266,13 @@ fn handle_config_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>,
 
     if state.config_form.focused.is_text() {
         let multiline = state.config_form.focused.is_multiline();
+        let mut modified = false;
         match key.code {
             KeyCode::Enter => {
                 if multiline {
                     if let Some(f) = state.config_form.active_text_field_mut() {
                         f.insert_char('\n');
+                        modified = true;
                     }
                 } else {
                     state.config_form.focused = state.config_form.focused.next();
@@ -249,11 +281,13 @@ fn handle_config_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>,
             KeyCode::Backspace => {
                 if let Some(f) = state.config_form.active_text_field_mut() {
                     f.backspace();
+                    modified = true;
                 }
             }
             KeyCode::Delete => {
                 if let Some(f) = state.config_form.active_text_field_mut() {
                     f.delete();
+                    modified = true;
                 }
             }
             KeyCode::Left => {
@@ -279,9 +313,13 @@ fn handle_config_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>,
             KeyCode::Char(ch) if !ctrl => {
                 if let Some(f) = state.config_form.active_text_field_mut() {
                     f.insert_char(ch);
+                    modified = true;
                 }
             }
             _ => {}
+        }
+        if modified {
+            state.config_form.refresh_validation();
         }
     }
 }
@@ -314,7 +352,10 @@ fn handle_running_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>
                 state.should_quit = true;
             } else if !running.abort_requested {
                 running.abort_requested = true;
-                running.push_log(LogLevel::Warn, "中断リクエストを送信しました...".to_string());
+                running.push_log(
+                    LogLevel::Warn,
+                    "中断リクエストを送信しました...".to_string(),
+                );
                 if let Some(handle) = active_scan.as_ref() {
                     handle.cancel();
                 }
@@ -323,7 +364,10 @@ fn handle_running_key(state: &mut AppState, active_scan: &mut Option<ScanHandle>
         KeyCode::Char('c') => {
             if running.fatal_error.is_none() && !running.abort_requested {
                 running.abort_requested = true;
-                running.push_log(LogLevel::Warn, "中断リクエストを送信しました...".to_string());
+                running.push_log(
+                    LogLevel::Warn,
+                    "中断リクエストを送信しました...".to_string(),
+                );
                 if let Some(handle) = active_scan.as_ref() {
                     handle.cancel();
                 }
@@ -427,7 +471,7 @@ mod tests {
     use crate::tui::state::ErrorRecord;
     use crate::walker::WalkStats;
 
-    fn render_to_string(state: &AppState, width: u16, height: u16) -> String {
+    fn render_to_string(state: &mut AppState, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| views::render(f, state)).unwrap();
@@ -446,12 +490,12 @@ mod tests {
     fn renders_all_three_screens_without_panic() {
         // 1. Config screen (120x36 & 80x24)
         let mut state = AppState::new(TuiInitialConfig::default());
-        let cfg_screen = render_to_string(&state, 120, 36);
+        let cfg_screen = render_to_string(&mut state, 120, 36);
         assert!(cfg_screen.contains("Inventory Configuration"));
         assert!(cfg_screen.contains("Scan Properties"));
         assert!(cfg_screen.contains("Validation"));
-        let _small = render_to_string(&state, 80, 24);
-        let tiny = render_to_string(&state, 50, 12);
+        let _small = render_to_string(&mut state, 80, 24);
+        let tiny = render_to_string(&mut state, 50, 12);
         assert!(tiny.contains("too small"));
 
         // 2. Running screen
@@ -468,7 +512,7 @@ mod tests {
         };
         state.running = Some(RunningState::new(&cfg));
         state.screen = Screen::Running;
-        let run_screen = render_to_string(&state, 120, 36);
+        let run_screen = render_to_string(&mut state, 120, 36);
         assert!(run_screen.contains("Execution Pipeline"));
         assert!(run_screen.contains("Live Counters"));
         assert!(run_screen.contains("Live Stream Output"));
@@ -507,7 +551,7 @@ mod tests {
             false,
         ));
         state.screen = Screen::Results;
-        let res_screen = render_to_string(&state, 120, 36);
+        let res_screen = render_to_string(&mut state, 120, 36);
         assert!(res_screen.contains("Folder Summary"));
         assert!(res_screen.contains("Selection Metadata"));
         assert!(res_screen.contains("1.00 MB"));

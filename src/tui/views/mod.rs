@@ -14,7 +14,7 @@ use crate::tui::theme;
 const MIN_WIDTH: u16 = 72;
 const MIN_HEIGHT: u16 = 20;
 
-pub fn render(frame: &mut Frame, state: &AppState) {
+pub fn render(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
     // 全面を Tokyo Night ターミナル背景で塗る
     frame.render_widget(Block::default().style(theme::base_style()), area);
@@ -32,7 +32,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
             }
         }
         Screen::Results => {
-            if let Some(results_state) = &state.results {
+            if let Some(results_state) = &mut state.results {
                 results::render(frame, area, results_state);
             }
         }

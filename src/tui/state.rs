@@ -201,6 +201,7 @@ pub struct ConfigFormState {
     pub exclude_patterns: TextField,
     pub exclude_files: TextField,
     pub status_notice: Option<String>,
+    pub validation: ValidationReport,
 }
 
 impl ConfigFormState {
@@ -215,10 +216,7 @@ impl ConfigFormState {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let max_depth_str = initial
-            .max_depth
-            .map(|n| n.to_string())
-            .unwrap_or_default();
+        let max_depth_str = initial.max_depth.map(|n| n.to_string()).unwrap_or_default();
         let exclude_patterns_str = initial.exclude_patterns.join("\n");
         let exclude_files_str = initial
             .exclude_files
@@ -227,7 +225,7 @@ impl ConfigFormState {
             .collect::<Vec<_>>()
             .join("\n");
 
-        Self {
+        let mut form = Self {
             focused: ConfigField::Target,
             target: TextField::new(target_str),
             output: TextField::new(output_str),
@@ -239,7 +237,14 @@ impl ConfigFormState {
             exclude_patterns: TextField::new(exclude_patterns_str),
             exclude_files: TextField::new(exclude_files_str),
             status_notice: None,
-        }
+            validation: ValidationReport { checks: Vec::new() },
+        };
+        form.refresh_validation();
+        form
+    }
+
+    pub fn refresh_validation(&mut self) {
+        self.validation = self.validate();
     }
 
     pub fn reset(&mut self) {
@@ -637,7 +642,10 @@ impl RunningState {
                         "フォルダサマリー生成はスキップ設定（--no-summary）".to_string(),
                     );
                 } else {
-                    self.push_log(LogLevel::Info, "フォルダ別容量サマリーを集計中...".to_string());
+                    self.push_log(
+                        LogLevel::Info,
+                        "フォルダ別容量サマリーを集計中...".to_string(),
+                    );
                 }
             }
             WalkStage::Committing => {
@@ -743,6 +751,7 @@ pub struct ResultsState {
     pub filtered_summary_indices: Vec<usize>,
     pub filtered_error_indices: Vec<usize>,
     pub selected_index: usize,
+    pub scroll_offset: usize,
 }
 
 impl ResultsState {
@@ -773,6 +782,7 @@ impl ResultsState {
             filtered_summary_indices: Vec::new(),
             filtered_error_indices: Vec::new(),
             selected_index: 0,
+            scroll_offset: 0,
         };
         state.rebuild_views();
         state
@@ -846,8 +856,33 @@ impl ResultsState {
         let len = self.current_len();
         if len == 0 {
             self.selected_index = 0;
+            self.scroll_offset = 0;
         } else if self.selected_index >= len {
             self.selected_index = len - 1;
+        }
+        if self.scroll_offset > self.selected_index {
+            self.scroll_offset = self.selected_index;
+        }
+    }
+
+    pub fn sync_scroll(&mut self, visible_rows: usize) {
+        if visible_rows == 0 {
+            self.scroll_offset = 0;
+            return;
+        }
+        let len = self.current_len();
+        if len == 0 {
+            self.scroll_offset = 0;
+            return;
+        }
+        if self.selected_index < self.scroll_offset {
+            self.scroll_offset = self.selected_index;
+        } else if self.selected_index >= self.scroll_offset + visible_rows {
+            self.scroll_offset = self.selected_index + 1 - visible_rows;
+        }
+        let max_offset = len.saturating_sub(visible_rows);
+        if self.scroll_offset > max_offset {
+            self.scroll_offset = max_offset;
         }
     }
 
@@ -865,6 +900,7 @@ impl ResultsState {
         if self.tab != tab {
             self.tab = tab;
             self.selected_index = 0;
+            self.scroll_offset = 0;
             self.clamp_selection();
         }
     }

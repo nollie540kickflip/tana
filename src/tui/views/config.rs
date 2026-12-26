@@ -9,7 +9,7 @@ use crate::tui::theme;
 use crate::tui::views::{render_footer, render_header};
 
 pub fn render(frame: &mut Frame, area: Rect, form: &ConfigFormState) {
-    let report = form.validate();
+    let report = &form.validation;
 
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -41,8 +41,8 @@ pub fn render(frame: &mut Frame, area: Rect, form: &ConfigFormState) {
         .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
         .split(outer[1]);
 
-    render_form_pane(frame, body[0], form, &report);
-    render_sidebar(frame, body[1], form, &report);
+    render_form_pane(frame, body[0], form, report);
+    render_sidebar(frame, body[1], form, report);
 
     render_footer(
         frame,
@@ -302,6 +302,7 @@ fn render_single_input(
     }
     frame.render_widget(Paragraph::new(Line::from(header_spans)), chunks[0]);
 
+    let mut h_scroll: u16 = 0;
     let content = if field.value.is_empty() && !focused {
         Line::from(Span::styled(
             placeholder,
@@ -316,6 +317,14 @@ fn render_single_input(
             .map(|c| c.to_string())
             .unwrap_or_else(|| " ".to_string());
         let rest: String = chars.collect();
+
+        let inner_w = chunks[1].width.saturating_sub(2) as usize;
+        let cursor_x = unicode_width::UnicodeWidthStr::width(before);
+        let cursor_w = unicode_width::UnicodeWidthStr::width(cursor_char.as_str()).max(1);
+        if inner_w > 0 && cursor_x + cursor_w > inner_w {
+            h_scroll = (cursor_x + cursor_w - inner_w).min(u16::MAX as usize) as u16;
+        }
+
         Line::from(vec![
             Span::styled(before, Style::default().fg(theme::FG_PRIMARY)),
             Span::styled(
@@ -333,7 +342,9 @@ fn render_single_input(
         ))
     };
 
-    let input = Paragraph::new(content).block(theme::input_block(focused, error.is_some()));
+    let input = Paragraph::new(content)
+        .scroll((0, h_scroll))
+        .block(theme::input_block(focused, error.is_some()));
     frame.render_widget(input, chunks[1]);
 }
 
@@ -522,9 +533,7 @@ fn render_sidebar(
         .style(theme::base_style())
         .title(Span::styled(
             format!(" {} ", val_title),
-            Style::default()
-                .fg(val_border)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(val_border).add_modifier(Modifier::BOLD),
         ));
 
     let mut val_lines = Vec::new();
@@ -573,7 +582,10 @@ fn render_sidebar(
 
 fn kv_line<'a>(key: &'a str, val: &str, val_color: ratatui::style::Color) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!(" {:<8} : ", key), Style::default().fg(theme::FG_MUTED)),
+        Span::styled(
+            format!(" {:<8} : ", key),
+            Style::default().fg(theme::FG_MUTED),
+        ),
         Span::styled(val.to_string(), Style::default().fg(val_color)),
     ])
 }

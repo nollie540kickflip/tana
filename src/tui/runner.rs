@@ -16,14 +16,9 @@ pub struct ScanOutcome {
     pub target_display: String,
 }
 
-#[derive(Debug)]
-pub enum ScanMessage {
-    Walk(WalkEvent),
-    Finished(Result<ScanOutcome, String>),
-}
-
 pub struct ScanHandle {
-    pub rx: mpsc::Receiver<ScanMessage>,
+    pub walk_rx: mpsc::Receiver<WalkEvent>,
+    pub result_rx: mpsc::Receiver<Result<ScanOutcome, String>>,
     cancel: Arc<AtomicBool>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
@@ -44,17 +39,19 @@ impl Drop for ScanHandle {
 }
 
 pub fn spawn_scan(config: Config) -> ScanHandle {
-    let (tx, rx) = mpsc::channel::<ScanMessage>();
+    let (walk_tx, walk_rx) = mpsc::channel::<WalkEvent>();
+    let (result_tx, result_rx) = mpsc::channel::<Result<ScanOutcome, String>>();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel);
 
     let join_handle = thread::spawn(move || {
-        let res = run_scan_job(config, cancel_worker, &tx);
-        let _ = tx.send(ScanMessage::Finished(res));
+        let res = run_scan_job(config, cancel_worker, walk_tx);
+        let _ = result_tx.send(res);
     });
 
     ScanHandle {
-        rx,
+        walk_rx,
+        result_rx,
         cancel,
         join_handle: Some(join_handle),
     }
@@ -63,11 +60,9 @@ pub fn spawn_scan(config: Config) -> ScanHandle {
 fn run_scan_job(
     config: Config,
     cancel: Arc<AtomicBool>,
-    msg_tx: &mpsc::Sender<ScanMessage>,
+    walk_tx: mpsc::Sender<WalkEvent>,
 ) -> Result<ScanOutcome, String> {
-    let _ = msg_tx.send(ScanMessage::Walk(WalkEvent::StageChanged(
-        WalkStage::Preparing,
-    )));
+    let _ = walk_tx.send(WalkEvent::StageChanged(WalkStage::Preparing));
 
     if cancel.load(Ordering::Acquire) {
         return Err("処理が中断されました".to_string());
@@ -87,17 +82,7 @@ fn run_scan_job(
     let target_display = root.display_path.clone();
     let output_paths_return = output_paths.clone();
 
-    let (walk_tx, walk_rx) = mpsc::channel::<WalkEvent>();
-    let forward_tx = msg_tx.clone();
-    let forwarder = thread::spawn(move || {
-        while let Ok(ev) = walk_rx.recv() {
-            if forward_tx.send(ScanMessage::Walk(ev)).is_err() {
-                break;
-            }
-        }
-    });
-
-    let walk_res = walker::run_walk(WalkOptions {
+    let stats = walker::run_walk(WalkOptions {
         root,
         output_paths,
         jobs: config.jobs,
@@ -109,11 +94,8 @@ fn run_scan_job(
         no_summary: config.no_summary,
         cancel: Some(cancel),
         event_tx: Some(walk_tx),
-    });
+    })?;
 
-    let _ = forwarder.join();
-
-    let stats = walk_res?;
     Ok(ScanOutcome {
         stats,
         output_paths: output_paths_return,

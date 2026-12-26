@@ -59,9 +59,7 @@ pub fn card_block<'a>(title: impl Into<String>, border_color: Color) -> Block<'a
         .style(surface_style())
         .title(Span::styled(
             format!(" {} ", title.into()),
-            Style::default()
-                .fg(FG_MUTED)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD),
         ))
 }
 
@@ -84,10 +82,7 @@ pub fn input_block<'a>(focused: bool, has_error: bool) -> Block<'a> {
 pub fn badge<'a>(label: impl Into<String>, fg: Color, bg: Color) -> Span<'a> {
     Span::styled(
         format!(" {} ", label.into()),
-        Style::default()
-            .fg(fg)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
     )
 }
 

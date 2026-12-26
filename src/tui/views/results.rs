@@ -12,7 +12,7 @@ use crate::tui::state::{ResultsState, ResultsTab};
 use crate::tui::theme;
 use crate::tui::views::{render_footer, render_header};
 
-pub fn render(frame: &mut Frame, area: Rect, state: &ResultsState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .spacing(1)
@@ -41,7 +41,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &ResultsState) {
         outer[0],
         &format!(
             "Results — {}",
-            theme::truncate_path_left(&state.target_display, area.width.saturating_sub(56) as usize)
+            theme::truncate_path_left(
+                &state.target_display,
+                area.width.saturating_sub(56) as usize
+            )
         ),
         badge_label,
         badge_fg,
@@ -163,7 +166,7 @@ fn tab_span<'a>(label: impl Into<String>, active: bool) -> Span<'a> {
     }
 }
 
-fn render_grid(frame: &mut Frame, area: Rect, state: &ResultsState) {
+fn render_grid(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     match state.tab {
         ResultsTab::Summary => render_summary_table(frame, area, state),
         ResultsTab::Errors => render_errors_table(frame, area, state),
@@ -171,12 +174,16 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &ResultsState) {
     }
 }
 
-fn render_summary_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
+fn render_summary_table(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     let total = state.filtered_summary_indices.len();
     let title = format!("Folder Summary ({} rows)", format_with_commas(total as u64));
     let right_title = format!(
         " Row {}/{} │ Sort: {} ",
-        if total == 0 { 0 } else { state.selected_index + 1 },
+        if total == 0 {
+            0
+        } else {
+            state.selected_index + 1
+        },
         total,
         state.sort.label()
     );
@@ -225,15 +232,24 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
             .add_modifier(Modifier::BOLD),
     );
 
-    let rows: Vec<Row> = state
-        .filtered_summary_indices
+    let visible_rows = inner.height.saturating_sub(1) as usize;
+    state.sync_scroll(visible_rows);
+    let start = state.scroll_offset;
+    let end = (start + visible_rows.max(1)).min(total);
+
+    let rows: Vec<Row> = state.filtered_summary_indices[start..end]
         .iter()
         .enumerate()
-        .map(|(vis_idx, &row_idx)| {
+        .map(|(offset_idx, &row_idx)| {
+            let vis_idx = start + offset_idx;
             let r = &state.stats.summary_rows[row_idx];
             let is_sel = vis_idx == state.selected_index;
             let prefix = if is_sel { "▸ " } else { "  " };
-            let path_display = format!("{}{}", prefix, theme::truncate_path_left(&r.display_path, path_col_w));
+            let path_display = format!(
+                "{}{}",
+                prefix,
+                theme::truncate_path_left(&r.display_path, path_col_w)
+            );
             let mtime_str = r
                 .latest_mtime
                 .map(platform::format_timestamp)
@@ -281,7 +297,8 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
         Constraint::Length(5),
     ];
 
-    let mut table_state = TableState::default().with_selected(Some(state.selected_index));
+    let rel_sel = state.selected_index.saturating_sub(start);
+    let mut table_state = TableState::default().with_selected(Some(rel_sel));
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_stateful_widget(table, inner, &mut table_state);
 
@@ -295,7 +312,7 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
     );
 }
 
-fn render_errors_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
+fn render_errors_table(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     let total = state.filtered_error_indices.len();
     let title = if state.error_overflow {
         format!("Errors ({} shown, capped; see _errors.csv for all)", total)
@@ -330,11 +347,16 @@ fn render_errors_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
             .add_modifier(Modifier::BOLD),
     );
 
-    let rows: Vec<Row> = state
-        .filtered_error_indices
+    let visible_rows = inner.height.saturating_sub(1) as usize;
+    state.sync_scroll(visible_rows);
+    let start = state.scroll_offset;
+    let end = (start + visible_rows.max(1)).min(total);
+
+    let rows: Vec<Row> = state.filtered_error_indices[start..end]
         .iter()
         .enumerate()
-        .map(|(vis_idx, &idx)| {
+        .map(|(offset_idx, &idx)| {
+            let vis_idx = start + offset_idx;
             let rec = &state.errors[idx];
             let is_sel = vis_idx == state.selected_index;
             let prefix = if is_sel { "▸ " } else { "  " };
@@ -354,7 +376,8 @@ fn render_errors_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
         })
         .collect();
 
-    let mut table_state = TableState::default().with_selected(Some(state.selected_index));
+    let rel_sel = state.selected_index.saturating_sub(start);
+    let mut table_state = TableState::default().with_selected(Some(rel_sel));
     let table = Table::new(
         rows,
         [Constraint::Percentage(55), Constraint::Percentage(45)],
@@ -362,6 +385,15 @@ fn render_errors_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
     .header(header)
     .column_spacing(1);
     frame.render_stateful_widget(table, inner, &mut table_state);
+
+    let mut sb_state = ScrollbarState::new(total).position(state.selected_index);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_style(Style::default().fg(theme::ACCENT_RED))
+            .track_style(Style::default().fg(theme::BG_SURFACE)),
+        inner,
+        &mut sb_state,
+    );
 }
 
 fn render_outputs_table(frame: &mut Frame, area: Rect, state: &ResultsState) {

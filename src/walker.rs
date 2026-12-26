@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ pub const ERROR_HEADER: [&str; 2] = ["相対パス", "エラー内容"];
 const CHANNEL_CAPACITY: usize = 64;
 const BATCH_BYTE_LIMIT: usize = 64 * 1024;
 const BATCH_ROW_LIMIT: usize = 512;
+const MAX_EVENT_ERRORS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkStage {
@@ -340,6 +341,7 @@ struct SharedContext {
     abort: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
     event_tx: Option<mpsc::Sender<WalkEvent>>,
+    emitted_errors: AtomicUsize,
     fatal_error: Mutex<Option<String>>,
 }
 
@@ -358,10 +360,12 @@ impl SharedContext {
 
     fn emit_error(&self, path: &str, message: &str) {
         if let Some(tx) = &self.event_tx {
-            let _ = tx.send(WalkEvent::ErrorRecorded {
-                path: path.to_string(),
-                message: message.to_string(),
-            });
+            if self.emitted_errors.fetch_add(1, Ordering::Relaxed) < MAX_EVENT_ERRORS {
+                let _ = tx.send(WalkEvent::ErrorRecorded {
+                    path: path.to_string(),
+                    message: message.to_string(),
+                });
+            }
         }
     }
 
@@ -525,6 +529,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         abort: Arc::clone(&abort),
         cancel: cancel.clone(),
         event_tx: event_tx.clone(),
+        emitted_errors: AtomicUsize::new(0),
         fatal_error: Mutex::new(None),
     });
 
