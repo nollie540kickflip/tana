@@ -39,6 +39,8 @@ struct FolderNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSummaryRow {
+    pub id: usize,
+    pub parent_id: Option<usize>,
     pub display_path: String,
     pub depth: usize,
     pub total_bytes: u64,
@@ -125,7 +127,10 @@ impl SummaryAggregator {
         let mut rows: Vec<FolderSummaryRow> = self
             .nodes
             .into_iter()
-            .map(|n| FolderSummaryRow {
+            .enumerate()
+            .map(|(id, n)| FolderSummaryRow {
+                id,
+                parent_id: n.parent_id,
                 display_path: n.display_path,
                 depth: n.depth,
                 total_bytes: n.total_bytes,
@@ -241,6 +246,8 @@ mod tests {
         assert_eq!(rows.len(), 4);
 
         assert_eq!(rows[0].display_path, ".");
+        assert_eq!(rows[0].id, 0);
+        assert_eq!(rows[0].parent_id, None);
         assert_eq!(rows[0].depth, 0);
         assert_eq!(rows[0].total_bytes, 600);
         assert_eq!(rows[0].direct_bytes, 100);
@@ -250,6 +257,8 @@ mod tests {
         assert_eq!(rows[0].total_errors, 3);
 
         assert_eq!(rows[1].display_path, "a");
+        assert_eq!(rows[1].id, a);
+        assert_eq!(rows[1].parent_id, Some(0));
         assert_eq!(rows[1].total_bytes, 250);
         assert_eq!(rows[1].direct_bytes, 50);
         assert_eq!(rows[1].total_files, 4);
@@ -258,6 +267,8 @@ mod tests {
         assert_eq!(rows[1].total_errors, 3);
 
         assert_eq!(rows[2].display_path, "b");
+        assert_eq!(rows[2].id, b);
+        assert_eq!(rows[2].parent_id, Some(0));
         assert_eq!(rows[2].total_bytes, 250);
         assert_eq!(rows[2].direct_bytes, 250);
         assert_eq!(rows[2].total_files, 2);
@@ -266,6 +277,8 @@ mod tests {
         assert_eq!(rows[2].total_errors, 0);
 
         assert_eq!(rows[3].display_path, "a/sub");
+        assert_eq!(rows[3].id, a_sub);
+        assert_eq!(rows[3].parent_id, Some(a));
         assert_eq!(rows[3].total_bytes, 200);
         assert_eq!(rows[3].direct_bytes, 200);
         assert_eq!(rows[3].total_files, 3);

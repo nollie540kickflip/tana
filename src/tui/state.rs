@@ -1,11 +1,11 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::cli::{Config, TuiInitialConfig, DEFAULT_JOBS, MAX_JOBS};
 use crate::filter::ExcludeFilter;
 use crate::path_util::{derive_output_paths, OutputPaths};
-use crate::platform;
+use crate::platform::{self, Timestamp};
 use crate::summary::FolderSummaryRow;
 use crate::walker::{ProgressSnapshot, WalkEvent, WalkStage, WalkStats};
 
@@ -25,6 +25,7 @@ pub enum ConfigField {
     Output,
     Jobs,
     MaxDepth,
+    ExportCsv,
     Sort,
     Absolute,
     NoSummary,
@@ -33,11 +34,12 @@ pub enum ConfigField {
 }
 
 impl ConfigField {
-    pub const ALL: [ConfigField; 9] = [
+    pub const ALL: [ConfigField; 10] = [
         ConfigField::Target,
         ConfigField::Output,
         ConfigField::Jobs,
         ConfigField::MaxDepth,
+        ConfigField::ExportCsv,
         ConfigField::Sort,
         ConfigField::Absolute,
         ConfigField::NoSummary,
@@ -77,7 +79,10 @@ impl ConfigField {
     pub fn is_checkbox(self) -> bool {
         matches!(
             self,
-            ConfigField::Sort | ConfigField::Absolute | ConfigField::NoSummary
+            ConfigField::ExportCsv
+                | ConfigField::Sort
+                | ConfigField::Absolute
+                | ConfigField::NoSummary
         )
     }
 }
@@ -195,6 +200,7 @@ pub struct ConfigFormState {
     pub output: TextField,
     pub jobs: TextField,
     pub max_depth: TextField,
+    pub export_csv: bool,
     pub sort: bool,
     pub absolute: bool,
     pub no_summary: bool,
@@ -231,6 +237,7 @@ impl ConfigFormState {
             output: TextField::new(output_str),
             jobs: TextField::new(initial.jobs.to_string()),
             max_depth: TextField::new(max_depth_str),
+            export_csv: initial.export_csv,
             sort: initial.sort,
             absolute: initial.absolute,
             no_summary: initial.no_summary,
@@ -260,12 +267,16 @@ impl ConfigFormState {
             ConfigField::MaxDepth => Some(&mut self.max_depth),
             ConfigField::ExcludePatterns => Some(&mut self.exclude_patterns),
             ConfigField::ExcludeFiles => Some(&mut self.exclude_files),
-            ConfigField::Sort | ConfigField::Absolute | ConfigField::NoSummary => None,
+            ConfigField::ExportCsv
+            | ConfigField::Sort
+            | ConfigField::Absolute
+            | ConfigField::NoSummary => None,
         }
     }
 
     pub fn toggle_focused_checkbox(&mut self) {
         match self.focused {
+            ConfigField::ExportCsv => self.export_csv = !self.export_csv,
             ConfigField::Sort => self.sort = !self.sort,
             ConfigField::Absolute => self.absolute = !self.absolute,
             ConfigField::NoSummary => self.no_summary = !self.no_summary,
@@ -327,9 +338,9 @@ impl ConfigFormState {
             error: target_err,
         });
 
-        // 2. Output CSV Path
+        // 2. Output CSV Path (CSV出力有効時のみ検証)
         let output_raw = self.output.value.trim();
-        let output_err = if output_raw.is_empty() {
+        let output_err = if !self.export_csv || output_raw.is_empty() {
             None
         } else {
             crate::validate_output_path(&PathBuf::from(output_raw)).err()
@@ -427,14 +438,19 @@ impl ConfigFormState {
 
         Ok(Config {
             target,
-            output,
+            output: if self.export_csv { output } else { None },
             jobs,
             sort: self.sort,
             absolute: self.absolute,
             max_depth,
             exclude_patterns: self.parse_exclude_patterns(),
             exclude_files: self.parse_exclude_files(),
-            no_summary: self.no_summary,
+            no_summary: if self.export_csv {
+                self.no_summary
+            } else {
+                false
+            },
+            no_csv: !self.export_csv,
         })
     }
 }
@@ -479,6 +495,7 @@ pub struct ErrorRecord {
 pub struct RunningState {
     pub target_label: String,
     pub output_label: String,
+    pub export_csv: bool,
     pub jobs: usize,
     pub sort: bool,
     pub no_summary: bool,
@@ -498,14 +515,20 @@ pub struct RunningState {
 impl RunningState {
     pub fn new(config: &Config) -> Self {
         let now = Instant::now();
-        let output_label = config
-            .output
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "inventory_YYYYMMDD_HHMMSS.csv (auto)".to_string());
+        let export_csv = !config.no_csv;
+        let output_label = if !export_csv {
+            "(CSV export disabled — in-memory scan)".to_string()
+        } else {
+            config
+                .output
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "inventory_YYYYMMDD_HHMMSS.csv (auto)".to_string())
+        };
         let mut state = Self {
             target_label: config.target.to_string_lossy().into_owned(),
             output_label,
+            export_csv,
             jobs: config.jobs,
             sort: config.sort,
             no_summary: config.no_summary,
@@ -518,17 +541,29 @@ impl RunningState {
                     started_at: Some(now),
                 },
                 PipelineStep {
-                    title: "Walk filesystem & stream detail CSV",
+                    title: if export_csv {
+                        "Walk filesystem & stream detail CSV"
+                    } else {
+                        "Walk filesystem (in-memory scan)"
+                    },
                     status: StepStatus::Queued,
                     started_at: None,
                 },
                 PipelineStep {
-                    title: "Aggregate folder summary CSV",
+                    title: if export_csv {
+                        "Aggregate folder summary CSV"
+                    } else {
+                        "Aggregate folder disk usage"
+                    },
                     status: StepStatus::Queued,
                     started_at: None,
                 },
                 PipelineStep {
-                    title: "Commit atomic CSV files",
+                    title: if export_csv {
+                        "Commit atomic CSV files"
+                    } else {
+                        "Finalize results view"
+                    },
                     status: StepStatus::Queued,
                     started_at: None,
                 },
@@ -705,8 +740,51 @@ impl RunningState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultsTab {
     Summary,
+    Usage,
     Errors,
     OutputFiles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageChartMode {
+    Bars,
+    Treemap,
+}
+
+impl UsageChartMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            UsageChartMode::Bars => UsageChartMode::Treemap,
+            UsageChartMode::Treemap => UsageChartMode::Bars,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UsageChartMode::Bars => "BAR",
+            UsageChartMode::Treemap => "TREEMAP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageItemKind {
+    Folder { row_idx: usize },
+    DirectFiles,
+}
+
+#[derive(Debug, Clone)]
+pub struct UsageEntry {
+    pub label: String,
+    pub full_path: String,
+    pub bytes: u64,
+    pub share_of_parent: f64,
+    pub share_of_root: f64,
+    pub files: u64,
+    pub dirs: u64,
+    pub errors: u64,
+    pub latest_mtime: Option<Timestamp>,
+    pub kind: UsageItemKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,7 +818,7 @@ impl SortColumn {
 #[derive(Debug, Clone)]
 pub struct ResultsState {
     pub stats: WalkStats,
-    pub output_paths: OutputPaths,
+    pub output_paths: Option<OutputPaths>,
     pub target_display: String,
     pub errors: Vec<ErrorRecord>,
     pub error_overflow: bool,
@@ -752,12 +830,18 @@ pub struct ResultsState {
     pub filtered_error_indices: Vec<usize>,
     pub selected_index: usize,
     pub scroll_offset: usize,
+    pub id_to_row: HashMap<usize, usize>,
+    pub children_by_parent_id: HashMap<usize, Vec<usize>>,
+    pub root_row_idx: Option<usize>,
+    pub usage_current_row_idx: Option<usize>,
+    pub usage_mode: UsageChartMode,
+    pub usage_entries: Vec<UsageEntry>,
 }
 
 impl ResultsState {
     pub fn new(
         stats: WalkStats,
-        output_paths: OutputPaths,
+        output_paths: Option<OutputPaths>,
         target_display: String,
         errors: Vec<ErrorRecord>,
         error_overflow: bool,
@@ -769,6 +853,22 @@ impl ResultsState {
         } else {
             ResultsTab::Summary
         };
+
+        let mut id_to_row = HashMap::with_capacity(stats.summary_rows.len());
+        let mut children_by_parent_id: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut root_row_idx = None;
+        for (idx, row) in stats.summary_rows.iter().enumerate() {
+            id_to_row.insert(row.id, idx);
+            if let Some(pid) = row.parent_id {
+                children_by_parent_id.entry(pid).or_default().push(idx);
+            } else if root_row_idx.is_none() {
+                root_row_idx = Some(idx);
+            }
+        }
+        if root_row_idx.is_none() && !stats.summary_rows.is_empty() {
+            root_row_idx = Some(0);
+        }
+
         let mut state = Self {
             stats,
             output_paths,
@@ -783,6 +883,12 @@ impl ResultsState {
             filtered_error_indices: Vec::new(),
             selected_index: 0,
             scroll_offset: 0,
+            id_to_row,
+            children_by_parent_id,
+            root_row_idx,
+            usage_current_row_idx: root_row_idx,
+            usage_mode: UsageChartMode::Bars,
+            usage_entries: Vec::new(),
         };
         state.rebuild_views();
         state
@@ -838,15 +944,211 @@ impl ResultsState {
             .map(|(i, _)| i)
             .collect();
 
+        self.rebuild_usage_entries();
         self.clamp_selection();
+    }
+
+    pub fn rebuild_usage_entries(&mut self) {
+        self.usage_entries.clear();
+        let Some(cur_idx) = self.usage_current_row_idx else {
+            return;
+        };
+        let Some(cur) = self.stats.summary_rows.get(cur_idx) else {
+            return;
+        };
+
+        let q = self.filter_query.trim().to_lowercase();
+        let parent_bytes = cur.total_bytes;
+        let root_bytes = self
+            .root_row_idx
+            .and_then(|ri| self.stats.summary_rows.get(ri))
+            .map(|r| r.total_bytes)
+            .unwrap_or(self.stats.total_bytes)
+            .max(parent_bytes);
+
+        let mut child_files_sum: u64 = 0;
+        let mut entries: Vec<UsageEntry> = Vec::new();
+
+        if let Some(child_indices) = self.children_by_parent_id.get(&cur.id) {
+            for &c_idx in child_indices {
+                let row = &self.stats.summary_rows[c_idx];
+                child_files_sum = child_files_sum.saturating_add(row.total_files);
+                let label = folder_leaf_name(&row.display_path);
+                if !q.is_empty()
+                    && !label.to_lowercase().contains(&q)
+                    && !row.display_path.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let share_of_parent = if parent_bytes == 0 {
+                    0.0
+                } else {
+                    (row.total_bytes as f64 / parent_bytes as f64).clamp(0.0, 1.0)
+                };
+                let share_of_root = if root_bytes == 0 {
+                    0.0
+                } else {
+                    (row.total_bytes as f64 / root_bytes as f64).clamp(0.0, 1.0)
+                };
+                entries.push(UsageEntry {
+                    label,
+                    full_path: row.display_path.clone(),
+                    bytes: row.total_bytes,
+                    share_of_parent,
+                    share_of_root,
+                    files: row.total_files,
+                    dirs: row.total_dirs,
+                    errors: row.total_errors,
+                    latest_mtime: row.latest_mtime,
+                    kind: UsageItemKind::Folder { row_idx: c_idx },
+                });
+            }
+        }
+
+        let direct_files = cur.total_files.saturating_sub(child_files_sum);
+        if cur.direct_bytes > 0 || (entries.is_empty() && direct_files > 0) {
+            let label = "[direct files]".to_string();
+            if q.is_empty() || label.contains(&q) || cur.display_path.to_lowercase().contains(&q) {
+                let share_of_parent = if parent_bytes == 0 {
+                    0.0
+                } else {
+                    (cur.direct_bytes as f64 / parent_bytes as f64).clamp(0.0, 1.0)
+                };
+                let share_of_root = if root_bytes == 0 {
+                    0.0
+                } else {
+                    (cur.direct_bytes as f64 / root_bytes as f64).clamp(0.0, 1.0)
+                };
+                entries.push(UsageEntry {
+                    label,
+                    full_path: format!("{} (direct files)", cur.display_path),
+                    bytes: cur.direct_bytes,
+                    share_of_parent,
+                    share_of_root,
+                    files: direct_files,
+                    dirs: 0,
+                    errors: 0,
+                    latest_mtime: cur.latest_mtime,
+                    kind: UsageItemKind::DirectFiles,
+                });
+            }
+        }
+
+        entries.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
+        self.usage_entries = entries;
+    }
+
+    pub fn usage_current_row(&self) -> Option<&FolderSummaryRow> {
+        self.usage_current_row_idx
+            .and_then(|idx| self.stats.summary_rows.get(idx))
+    }
+
+    pub fn usage_breadcrumbs(&self) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut cursor = self.usage_current_row_idx;
+        let mut guard = 0usize;
+        while let Some(idx) = cursor {
+            guard += 1;
+            if guard > 256 {
+                break;
+            }
+            let Some(row) = self.stats.summary_rows.get(idx) else {
+                break;
+            };
+            if row.parent_id.is_none() {
+                chain.push(if row.display_path == "." {
+                    folder_leaf_name(&self.target_display)
+                } else {
+                    row.display_path.clone()
+                });
+                break;
+            }
+            chain.push(folder_leaf_name(&row.display_path));
+            cursor = row
+                .parent_id
+                .and_then(|pid| self.id_to_row.get(&pid).copied());
+        }
+        chain.reverse();
+        chain
+    }
+
+    pub fn drill_down_usage(&mut self) -> bool {
+        let Some(entry) = self.usage_entries.get(self.selected_index) else {
+            return false;
+        };
+        let UsageItemKind::Folder { row_idx } = entry.kind else {
+            return false;
+        };
+        self.usage_current_row_idx = Some(row_idx);
+        self.selected_index = 0;
+        self.scroll_offset = 0;
+        self.rebuild_usage_entries();
+        self.clamp_selection();
+        true
+    }
+
+    pub fn drill_up_usage(&mut self) -> bool {
+        let Some(cur_idx) = self.usage_current_row_idx else {
+            return false;
+        };
+        let Some(cur) = self.stats.summary_rows.get(cur_idx) else {
+            return false;
+        };
+        let Some(parent_id) = cur.parent_id else {
+            return false;
+        };
+        let Some(&parent_idx) = self.id_to_row.get(&parent_id) else {
+            return false;
+        };
+        self.usage_current_row_idx = Some(parent_idx);
+        self.rebuild_usage_entries();
+        self.selected_index = self
+            .usage_entries
+            .iter()
+            .position(|e| e.kind == UsageItemKind::Folder { row_idx: cur_idx })
+            .unwrap_or(0);
+        self.scroll_offset = 0;
+        self.clamp_selection();
+        true
+    }
+
+    pub fn toggle_usage_mode(&mut self) {
+        self.usage_mode = self.usage_mode.toggle();
+    }
+
+    pub fn open_selected_folder_in_usage(&mut self) -> bool {
+        let Some(&row_idx) = self.filtered_summary_indices.get(self.selected_index) else {
+            return false;
+        };
+        self.usage_current_row_idx = Some(row_idx);
+        self.tab = ResultsTab::Usage;
+        self.selected_index = 0;
+        self.scroll_offset = 0;
+        self.rebuild_usage_entries();
+        self.clamp_selection();
+        true
+    }
+
+    pub fn selected_usage_entry(&self) -> Option<&UsageEntry> {
+        self.usage_entries.get(self.selected_index)
+    }
+
+    pub fn has_children(&self, row_idx: usize) -> bool {
+        self.stats
+            .summary_rows
+            .get(row_idx)
+            .and_then(|r| self.children_by_parent_id.get(&r.id))
+            .is_some_and(|v| !v.is_empty())
     }
 
     pub fn current_len(&self) -> usize {
         match self.tab {
             ResultsTab::Summary => self.filtered_summary_indices.len(),
+            ResultsTab::Usage => self.usage_entries.len(),
             ResultsTab::Errors => self.filtered_error_indices.len(),
             ResultsTab::OutputFiles => {
-                1 + usize::from(self.stats.summary_csv_written)
+                usize::from(self.stats.detail_csv_written)
+                    + usize::from(self.stats.summary_csv_written)
                     + usize::from(self.stats.error_csv_written)
             }
         }
@@ -921,6 +1223,19 @@ impl ResultsState {
     }
 }
 
+fn folder_leaf_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return path.to_string();
+    }
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
 pub struct AppState {
     pub screen: Screen,
     pub config_form: ConfigFormState,
@@ -975,6 +1290,8 @@ mod tests {
     fn results_filtering_and_sorting() {
         let rows = vec![
             FolderSummaryRow {
+                id: 0,
+                parent_id: None,
                 display_path: ".".to_string(),
                 depth: 0,
                 total_bytes: 1000,
@@ -985,6 +1302,8 @@ mod tests {
                 total_errors: 1,
             },
             FolderSummaryRow {
+                id: 1,
+                parent_id: Some(0),
                 display_path: "alpha".to_string(),
                 depth: 1,
                 total_bytes: 600,
@@ -995,6 +1314,8 @@ mod tests {
                 total_errors: 0,
             },
             FolderSummaryRow {
+                id: 2,
+                parent_id: Some(0),
                 display_path: "beta".to_string(),
                 depth: 1,
                 total_bytes: 300,
@@ -1013,12 +1334,13 @@ mod tests {
             errors: 3,
             excluded: 0,
             elapsed: Duration::from_secs(1),
+            detail_csv_written: true,
             error_csv_written: false,
             summary_csv_written: true,
             summary_rows: rows,
         };
         let out = derive_output_paths(&PathBuf::from("out.csv"), 1);
-        let mut res = ResultsState::new(stats, out, "/tmp".to_string(), vec![], false);
+        let mut res = ResultsState::new(stats, Some(out), "/tmp".to_string(), vec![], false);
 
         assert_eq!(res.filtered_summary_indices, vec![0, 1, 2]);
         res.cycle_sort(); // TotalFilesDesc
@@ -1034,6 +1356,96 @@ mod tests {
     }
 
     #[test]
+    fn usage_drill_down_and_up() {
+        let rows = vec![
+            FolderSummaryRow {
+                id: 0,
+                parent_id: None,
+                display_path: ".".to_string(),
+                depth: 0,
+                total_bytes: 1000,
+                direct_bytes: 100,
+                total_files: 10,
+                total_dirs: 3,
+                latest_mtime: None,
+                total_errors: 0,
+            },
+            FolderSummaryRow {
+                id: 1,
+                parent_id: Some(0),
+                display_path: "media".to_string(),
+                depth: 1,
+                total_bytes: 700,
+                direct_bytes: 200,
+                total_files: 6,
+                total_dirs: 1,
+                latest_mtime: None,
+                total_errors: 0,
+            },
+            FolderSummaryRow {
+                id: 3,
+                parent_id: Some(1),
+                display_path: "media/video".to_string(),
+                depth: 2,
+                total_bytes: 500,
+                direct_bytes: 500,
+                total_files: 4,
+                total_dirs: 0,
+                latest_mtime: None,
+                total_errors: 0,
+            },
+            FolderSummaryRow {
+                id: 2,
+                parent_id: Some(0),
+                display_path: "docs".to_string(),
+                depth: 1,
+                total_bytes: 200,
+                direct_bytes: 200,
+                total_files: 2,
+                total_dirs: 0,
+                latest_mtime: None,
+                total_errors: 0,
+            },
+        ];
+        let stats = WalkStats {
+            files: 10,
+            dirs: 3,
+            links: 0,
+            total_bytes: 1000,
+            errors: 0,
+            excluded: 0,
+            elapsed: Duration::from_secs(1),
+            detail_csv_written: false,
+            error_csv_written: false,
+            summary_csv_written: false,
+            summary_rows: rows,
+        };
+        let mut res = ResultsState::new(stats, None, "/work/root".to_string(), vec![], false);
+        res.select_tab(ResultsTab::Usage);
+
+        // ルート直下: media (700), docs (200), [direct files] (100)
+        assert_eq!(res.usage_entries.len(), 3);
+        assert_eq!(res.usage_entries[0].label, "media");
+        assert_eq!(res.usage_entries[1].label, "docs");
+        assert_eq!(res.usage_entries[2].label, "[direct files]");
+        assert_eq!(res.usage_entries[2].files, 2);
+
+        // media へドリルダウン
+        assert!(res.drill_down_usage());
+        assert_eq!(res.usage_breadcrumbs(), vec!["root", "media"]);
+        assert_eq!(res.usage_entries.len(), 2);
+        assert_eq!(res.usage_entries[0].label, "video");
+        assert_eq!(res.usage_entries[1].label, "[direct files]");
+        assert_eq!(res.usage_entries[1].bytes, 200);
+
+        // 親へ戻ると media が再選択される
+        assert!(res.drill_up_usage());
+        assert_eq!(res.usage_breadcrumbs(), vec!["root"]);
+        assert_eq!(res.selected_index, 0);
+        assert!(!res.drill_up_usage());
+    }
+
+    #[test]
     fn running_log_ring_buffer_caps_at_max() {
         let cfg = Config {
             target: PathBuf::from("."),
@@ -1045,6 +1457,7 @@ mod tests {
             exclude_patterns: vec![],
             exclude_files: vec![],
             no_summary: false,
+            no_csv: true,
         };
         let mut running = RunningState::new(&cfg);
         for i in 0..(MAX_LOG_ENTRIES + 50) {

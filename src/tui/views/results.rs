@@ -10,7 +10,7 @@ use crate::path_util::format_with_commas;
 use crate::platform;
 use crate::tui::state::{ResultsState, ResultsTab};
 use crate::tui::theme;
-use crate::tui::views::{render_footer, render_header};
+use crate::tui::views::{render_footer, render_header, usage};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     let outer = Layout::default()
@@ -66,6 +66,25 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
             &[("Enter", "Apply"), ("Esc", "Clear/Close")],
             "Results Explorer",
         );
+    } else if state.tab == ResultsTab::Usage {
+        render_footer(
+            frame,
+            outer[4],
+            "USAGE",
+            theme::BG_TITLEBAR,
+            theme::ACCENT_CYAN,
+            &[
+                ("j/k", "Select"),
+                ("Enter/l", "Open"),
+                ("BS/h", "Up"),
+                ("v", "Bar/Treemap"),
+                ("/", "Filter"),
+                ("1-4", "Tabs"),
+                ("n", "New"),
+                ("q", "Quit"),
+            ],
+            "Results Explorer",
+        );
     } else {
         render_footer(
             frame,
@@ -75,10 +94,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
             theme::ACCENT_BLUE,
             &[
                 ("j/k", "Navigate"),
+                ("Enter", "Usage"),
                 ("/", "Filter"),
                 ("s", "Sort"),
-                ("1/2/3", "Tabs"),
-                ("n", "New Scan"),
+                ("1-4", "Tabs"),
+                ("n", "New"),
                 ("q", "Quit"),
             ],
             "Results Explorer",
@@ -103,12 +123,14 @@ fn render_toolbar(frame: &mut Frame, area: Rect, state: &ResultsState) {
             state.tab == ResultsTab::Summary,
         ),
         Span::styled(" │ ", Style::default().fg(theme::BORDER_DEFAULT)),
+        tab_span("[2] Usage", state.tab == ResultsTab::Usage),
+        Span::styled(" │ ", Style::default().fg(theme::BORDER_DEFAULT)),
         tab_span(
-            format!("[2] Errors ({})", format_with_commas(state.stats.errors)),
+            format!("[3] Errors ({})", format_with_commas(state.stats.errors)),
             state.tab == ResultsTab::Errors,
         ),
         Span::styled(" │ ", Style::default().fg(theme::BORDER_DEFAULT)),
-        tab_span("[3] Output CSVs", state.tab == ResultsTab::OutputFiles),
+        tab_span("[4] Output CSVs", state.tab == ResultsTab::OutputFiles),
     ];
     frame.render_widget(
         Paragraph::new(Line::from(tab_spans)).block(theme::panel_block("View", false)),
@@ -169,6 +191,7 @@ fn tab_span<'a>(label: impl Into<String>, active: bool) -> Span<'a> {
 fn render_grid(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
     match state.tab {
         ResultsTab::Summary => render_summary_table(frame, area, state),
+        ResultsTab::Usage => usage::render_usage_view(frame, area, state),
         ResultsTab::Errors => render_errors_table(frame, area, state),
         ResultsTab::OutputFiles => render_outputs_table(frame, area, state),
     }
@@ -214,18 +237,25 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &mut ResultsState)
         return;
     }
 
-    let path_col_w = inner.width.saturating_sub(68).max(16) as usize;
-    let header = Row::new(vec![
+    let show_share = inner.width >= 96;
+    let fixed_cols = if show_share { 84 } else { 68 };
+    let path_col_w = inner.width.saturating_sub(fixed_cols).max(16) as usize;
+    let mut header_cells = vec![
         Cell::from("  PATH"),
         Cell::from("DEPTH"),
         Cell::from("TOTAL SIZE"),
+    ];
+    if show_share {
+        header_cells.push(Cell::from("SHARE"));
+    }
+    header_cells.extend([
         Cell::from("DIRECT"),
         Cell::from("FILES"),
         Cell::from("DIRS"),
         Cell::from("LATEST MODIFIED"),
         Cell::from("ERR"),
-    ])
-    .style(
+    ]);
+    let header = Row::new(header_cells).style(
         Style::default()
             .fg(theme::ACCENT_BLUE)
             .bg(theme::BG_SURFACE)
@@ -236,6 +266,11 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &mut ResultsState)
     state.sync_scroll(visible_rows);
     let start = state.scroll_offset;
     let end = (start + visible_rows.max(1)).min(total);
+    let root_bytes = state
+        .root_row_idx
+        .and_then(|ri| state.stats.summary_rows.get(ri))
+        .map(|r| r.total_bytes)
+        .unwrap_or(state.stats.total_bytes);
 
     let rows: Vec<Row> = state.filtered_summary_indices[start..end]
         .iter()
@@ -269,11 +304,29 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &mut ResultsState)
                 Style::default().fg(theme::FG_PRIMARY)
             };
 
-            Row::new(vec![
+            let mut cells = vec![
                 Cell::from(path_display),
                 Cell::from(format!("{:>5}", r.depth)).style(Style::default().fg(theme::FG_MUTED)),
                 Cell::from(format!("{:>10}", crate::format_human_bytes(r.total_bytes)))
                     .style(Style::default().fg(theme::ACCENT_CYAN)),
+            ];
+            if show_share {
+                let share = if root_bytes == 0 {
+                    0.0
+                } else {
+                    (r.total_bytes as f64 / root_bytes as f64).clamp(0.0, 1.0)
+                };
+                let (filled, empty) = usage::smooth_bar_parts(share, 8);
+                cells.push(Cell::from(Line::from(vec![
+                    Span::styled(filled, Style::default().fg(theme::ACCENT_PURPLE)),
+                    Span::styled(empty, Style::default().fg(theme::BG_SURFACE)),
+                    Span::styled(
+                        format!(" {:>5.1}%", share * 100.0),
+                        Style::default().fg(theme::FG_SECONDARY),
+                    ),
+                ])));
+            }
+            cells.extend([
                 Cell::from(format!("{:>10}", crate::format_human_bytes(r.direct_bytes)))
                     .style(Style::default().fg(theme::FG_SECONDARY)),
                 Cell::from(format!("{:>8}", format_with_commas(r.total_files))),
@@ -281,21 +334,27 @@ fn render_summary_table(frame: &mut Frame, area: Rect, state: &mut ResultsState)
                     .style(Style::default().fg(theme::FG_SECONDARY)),
                 Cell::from(mtime_str).style(Style::default().fg(theme::FG_MUTED)),
                 Cell::from(format!("{:>4}", r.total_errors)).style(err_style),
-            ])
-            .style(row_style)
+            ]);
+
+            Row::new(cells).style(row_style)
         })
         .collect();
 
-    let widths = [
+    let mut widths = vec![
         Constraint::Min(18),
         Constraint::Length(5),
         Constraint::Length(11),
+    ];
+    if show_share {
+        widths.push(Constraint::Length(15));
+    }
+    widths.extend([
         Constraint::Length(11),
         Constraint::Length(9),
         Constraint::Length(7),
         Constraint::Length(19),
         Constraint::Length(5),
-    ];
+    ]);
 
     let rel_sel = state.selected_index.saturating_sub(start);
     let mut table_state = TableState::default().with_selected(Some(rel_sel));
@@ -401,22 +460,43 @@ fn render_outputs_table(frame: &mut Frame, area: Rect, state: &ResultsState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut entries: Vec<(&str, String, &str)> = vec![(
-        "Detail CSV",
-        state.output_paths.detail.display().to_string(),
-        "全ファイル・フォルダ・リンクの一覧（UTF-8 BOM / CRLF）",
-    )];
+    let Some(paths) = &state.output_paths else {
+        let lines = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "CSV 出力は無効に設定されています（インメモリスキャン）。",
+                Style::default()
+                    .fg(theme::ACCENT_YELLOW)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "CSV を保存したい場合は [n] で設定画面に戻り、[Export CSV Files] を有効にして再スキャンしてください。",
+                Style::default().fg(theme::FG_SECONDARY),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
+        return;
+    };
+
+    let mut entries: Vec<(&str, String, &str)> = Vec::new();
+    if state.stats.detail_csv_written {
+        entries.push((
+            "Detail CSV",
+            paths.detail.display().to_string(),
+            "全ファイル・フォルダ・リンクの一覧（UTF-8 BOM / CRLF）",
+        ));
+    }
     if state.stats.summary_csv_written {
         entries.push((
             "Summary CSV",
-            state.output_paths.summary.display().to_string(),
+            paths.summary.display().to_string(),
             "フォルダ別容量・件数・最新更新日時サマリー",
         ));
     }
     if state.stats.error_csv_written {
         entries.push((
             "Error CSV",
-            state.output_paths.error.display().to_string(),
+            paths.error.display().to_string(),
             "アクセス拒否・列挙エラーの一覧",
         ));
     }
@@ -551,6 +631,79 @@ fn render_inspector(frame: &mut Frame, area: Rect, state: &ResultsState) {
                 );
             }
         }
+        ResultsTab::Usage => {
+            if let Some(entry) = state.selected_usage_entry() {
+                let rows = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                    ])
+                    .split(inner);
+
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" Item   : ", Style::default().fg(theme::FG_MUTED)),
+                        Span::styled(
+                            entry.full_path.as_str(),
+                            Style::default()
+                                .fg(theme::FG_PRIMARY)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])),
+                    rows[0],
+                );
+
+                let mtime = entry
+                    .latest_mtime
+                    .map(platform::format_timestamp)
+                    .unwrap_or_else(|| "—".to_string());
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" Stats  : ", Style::default().fg(theme::FG_MUTED)),
+                        Span::styled(
+                            format!(
+                                "{} ({} B)  │  Files: {}  │  Dirs: {}  │  Errors: {}  │  Latest: {}",
+                                crate::format_human_bytes(entry.bytes),
+                                format_with_commas(entry.bytes),
+                                format_with_commas(entry.files),
+                                format_with_commas(entry.dirs),
+                                format_with_commas(entry.errors),
+                                mtime
+                            ),
+                            Style::default().fg(theme::FG_SECONDARY),
+                        ),
+                    ])),
+                    rows[1],
+                );
+
+                let gauge = Gauge::default()
+                    .gauge_style(
+                        Style::default()
+                            .fg(theme::ACCENT_CYAN)
+                            .bg(theme::BG_SURFACE),
+                    )
+                    .ratio(entry.share_of_parent.clamp(0.0, 1.0))
+                    .label(Span::styled(
+                        format!(
+                            "In current dir: {:.1}%  │  Of total scan: {:.1}%",
+                            entry.share_of_parent * 100.0,
+                            entry.share_of_root * 100.0
+                        ),
+                        Style::default().fg(theme::FG_PRIMARY),
+                    ));
+                frame.render_widget(gauge, rows[2]);
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " No item selected.",
+                        Style::default().fg(theme::FG_MUTED),
+                    ))),
+                    inner,
+                );
+            }
+        }
         ResultsTab::Errors => {
             if let Some(rec) = state.selected_error_record() {
                 let lines = vec![
@@ -575,27 +728,37 @@ fn render_inspector(frame: &mut Frame, area: Rect, state: &ResultsState) {
             }
         }
         ResultsTab::OutputFiles => {
-            let lines = vec![
-                Line::from(vec![
-                    Span::styled(" Detail CSV  : ", Style::default().fg(theme::FG_MUTED)),
-                    Span::styled(
-                        state.output_paths.detail.display().to_string(),
-                        Style::default().fg(theme::ACCENT_CYAN),
-                    ),
-                ]),
-                Line::from(vec![
-                    Span::styled(" Summary CSV : ", Style::default().fg(theme::FG_MUTED)),
-                    Span::styled(
-                        if state.stats.summary_csv_written {
-                            state.output_paths.summary.display().to_string()
-                        } else {
-                            "(not written)".to_string()
-                        },
-                        Style::default().fg(theme::FG_SECONDARY),
-                    ),
-                ]),
-            ];
-            frame.render_widget(Paragraph::new(lines), inner);
+            if let Some(paths) = &state.output_paths {
+                let lines = vec![
+                    Line::from(vec![
+                        Span::styled(" Detail CSV  : ", Style::default().fg(theme::FG_MUTED)),
+                        Span::styled(
+                            paths.detail.display().to_string(),
+                            Style::default().fg(theme::ACCENT_CYAN),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(" Summary CSV : ", Style::default().fg(theme::FG_MUTED)),
+                        Span::styled(
+                            if state.stats.summary_csv_written {
+                                paths.summary.display().to_string()
+                            } else {
+                                "(not written)".to_string()
+                            },
+                            Style::default().fg(theme::FG_SECONDARY),
+                        ),
+                    ]),
+                ];
+                frame.render_widget(Paragraph::new(lines), inner);
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        " CSV export disabled for this scan (in-memory only).",
+                        Style::default().fg(theme::FG_MUTED),
+                    ))),
+                    inner,
+                );
+            }
         }
     }
 }

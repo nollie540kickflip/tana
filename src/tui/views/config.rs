@@ -101,14 +101,24 @@ fn render_form_pane(
     );
 
     // 2. Output CSV
+    let output_label = if form.export_csv {
+        "OUTPUT CSV PATH (OPTIONAL)"
+    } else {
+        "OUTPUT CSV PATH (DISABLED — enable Export CSV below)"
+    };
+    let output_placeholder = if form.export_csv {
+        "empty = ./inventory_YYYYMMDD_HHMMSS.csv"
+    } else {
+        "(CSV export is OFF — in-memory TUI scan only)"
+    };
     render_single_input(
         frame,
         rows[1],
-        "OUTPUT CSV PATH (OPTIONAL)",
+        output_label,
         &form.output,
         form.focused == ConfigField::Output,
         report.field_error(ConfigField::Output),
-        "empty = ./inventory_YYYYMMDD_HHMMSS.csv",
+        output_placeholder,
     );
 
     // 3. Jobs + Max Depth
@@ -137,10 +147,14 @@ fn render_form_pane(
         "unlimited",
     );
 
-    // 4. Options Checkboxes
+    // 4. Options Checkboxes (2x2)
     let opt_layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(2)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
         .split(rows[3]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -151,32 +165,39 @@ fn render_form_pane(
         ))),
         opt_layout[0],
     );
-    let cb_cols = Layout::default()
+    let cb_row1 = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-            Constraint::Percentage(33),
-        ])
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(opt_layout[1]);
+    let cb_row2 = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(opt_layout[2]);
 
     render_checkbox(
         frame,
-        cb_cols[0],
+        cb_row1[0],
+        "Export CSV Files",
+        form.export_csv,
+        form.focused == ConfigField::ExportCsv,
+    );
+    render_checkbox(
+        frame,
+        cb_row1[1],
         "Deterministic Sort",
         form.sort,
         form.focused == ConfigField::Sort,
     );
     render_checkbox(
         frame,
-        cb_cols[1],
+        cb_row2[0],
         "Absolute Paths",
         form.absolute,
         form.focused == ConfigField::Absolute,
     );
     render_checkbox(
         frame,
-        cb_cols[2],
+        cb_row2[1],
         "No Summary CSV",
         form.no_summary,
         form.focused == ConfigField::NoSummary,
@@ -472,37 +493,55 @@ fn render_sidebar(
         "Relative"
     };
     let max_w = panes[0].width.saturating_sub(14) as usize;
-    let detail_preview = theme::truncate_path_left(&preview.detail.to_string_lossy(), max_w);
-    let summary_preview = if form.no_summary {
-        "(disabled)".to_string()
-    } else {
-        theme::truncate_path_left(&preview.summary.to_string_lossy(), max_w)
-    };
-    let error_preview = theme::truncate_path_left(&preview.error.to_string_lossy(), max_w);
-    let preview_lines = vec![
-        kv_line("Mode", &mode_text, theme::ACCENT_CYAN),
-        kv_line("Path", path_mode, theme::FG_PRIMARY),
-        kv_line("Detail", &detail_preview, theme::FG_PRIMARY),
-        kv_line(
-            "Summary",
-            &summary_preview,
-            if form.no_summary {
-                theme::FG_MUTED
-            } else {
-                theme::FG_SECONDARY
-            },
-        ),
-        kv_line("Errors", &error_preview, theme::FG_MUTED),
-        kv_line(
-            "Excludes",
-            &format!(
-                "{} pattern(s), {} file(s)",
-                form.parse_exclude_patterns().len(),
-                form.parse_exclude_files().len()
+    let preview_lines = if !form.export_csv {
+        vec![
+            kv_line("Mode", &mode_text, theme::ACCENT_CYAN),
+            kv_line("Path", path_mode, theme::FG_PRIMARY),
+            kv_line("CSV", "Disabled (TUI view only)", theme::ACCENT_YELLOW),
+            kv_line("Summary", "In-memory (Usage charts)", theme::ACCENT_GREEN),
+            kv_line(
+                "Excludes",
+                &format!(
+                    "{} pattern(s), {} file(s)",
+                    form.parse_exclude_patterns().len(),
+                    form.parse_exclude_files().len()
+                ),
+                theme::ACCENT_PURPLE,
             ),
-            theme::ACCENT_PURPLE,
-        ),
-    ];
+        ]
+    } else {
+        let detail_preview = theme::truncate_path_left(&preview.detail.to_string_lossy(), max_w);
+        let summary_preview = if form.no_summary {
+            "(disabled)".to_string()
+        } else {
+            theme::truncate_path_left(&preview.summary.to_string_lossy(), max_w)
+        };
+        let error_preview = theme::truncate_path_left(&preview.error.to_string_lossy(), max_w);
+        vec![
+            kv_line("Mode", &mode_text, theme::ACCENT_CYAN),
+            kv_line("Path", path_mode, theme::FG_PRIMARY),
+            kv_line("Detail", &detail_preview, theme::FG_PRIMARY),
+            kv_line(
+                "Summary",
+                &summary_preview,
+                if form.no_summary {
+                    theme::FG_MUTED
+                } else {
+                    theme::FG_SECONDARY
+                },
+            ),
+            kv_line("Errors", &error_preview, theme::FG_MUTED),
+            kv_line(
+                "Excludes",
+                &format!(
+                    "{} pattern(s), {} file(s)",
+                    form.parse_exclude_patterns().len(),
+                    form.parse_exclude_files().len()
+                ),
+                theme::ACCENT_PURPLE,
+            ),
+        ]
+    };
     frame.render_widget(
         Paragraph::new(preview_lines)
             .wrap(Wrap { trim: false })

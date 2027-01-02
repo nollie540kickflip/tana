@@ -46,12 +46,13 @@ stateDiagram-v2
 | 項目 | 説明 |
 | --- | --- |
 | **TARGET FOLDER \*** | 棚卸し対象のフォルダパス（必須）。存在・ディレクトリ判定をリアルタイム検証 |
-| **OUTPUT CSV PATH** | 出力 CSV パス（省略時は `inventory_YYYYMMDD_HHMMSS.csv`） |
+| **OUTPUT CSV PATH** | 出力 CSV パス（`Export CSV Files` 有効時のみ使用。省略時は `inventory_YYYYMMDD_HHMMSS.csv`） |
 | **WORKER JOBS** | 並列ワーカー数（`1`〜`1024`、既定 `4`） |
 | **MAX DEPTH** | 探索する最大階層（`1` 以上、省略時は無制限） |
+| **Export CSV Files** | 明細・サマリー・エラー CSV をファイル出力する（TUI 既定はオフ。`--tui -o <path>` 指定時は自動でオン） |
 | **Deterministic Sort** | 単一スレッドで名前順・深さ優先の決定的な順序で出力（`--sort`） |
 | **Absolute Paths** | 相対パスではなく絶対パスで出力（`--absolute`） |
-| **No Summary CSV** | フォルダサマリー CSV（`*_folders.csv`）を生成しない（`--no-summary`） |
+| **No Summary CSV** | フォルダサマリー CSV（`*_folders.csv`）を生成しない（`--no-summary`。`Export CSV Files` 有効時のみ適用） |
 | **EXCLUDE PATTERNS** | 除外パターンを 1 行 1 パターンで記述（`#` 行はコメント扱い） |
 | **EXCLUDE FILES** | 除外パターン一覧ファイルのパスを 1 行 1 パス（またはカンマ区切り）で指定 |
 
@@ -87,26 +88,30 @@ stateDiagram-v2
 
 ---
 
-### 画面 3: Results Explorer（結果データグリッド）
+### 画面 3: Results Explorer（結果データグリッド＆ディスク使用率図表）
 
-棚卸し完了後、生成された CSV を Excel で開く前に端末上で容量分布やエラー内容を確認できます。
+棚卸し完了後、CSV を開くことなく端末上でフォルダ別の容量分布やエラー内容を直感的に確認できます。
 
 - **タブ**:
-  - `[1] Folders`: フォルダ別容量サマリー（既定は配下合計サイズ降順）
-  - `[2] Errors`: アクセス拒否などのエラー一覧
-  - `[3] Output CSVs`: 出力された明細 CSV・サマリー CSV・エラー CSV のパス一覧
-- **下部インスペクタ（Selection Metadata）**: 選択中フォルダのフルパス、配下合計／直下合計の正確なバイト数、最新更新日時、全体に占める容量比率ゲージを表示。
+  - `[1] Folders`: フォルダ別容量サマリー表（配下合計サイズ降順・全体比ミニバー `SHARE` 列付き。`Enter` で選択フォルダを `[2] Usage` タブで開く）
+  - `[2] Usage`: ディレクトリ単位のディスク使用率図表。上部にパンくずと全体構成の**帯グラフ（Stacked Bar）**を表示し、メイン領域で**水平バーチャート**と **Treemap（面積比タイル図）**を `v` キーで切替可能。`Enter` / `l` でサブディレクトリへドリルダウン、`Backspace` / `h` で親階層へ戻れます
+  - `[3] Errors`: アクセス拒否などのエラー一覧
+  - `[4] Output CSVs`: 出力された明細 CSV・サマリー CSV・エラー CSV のパス一覧（CSV 出力オフ時は案内を表示）
+- **下部インスペクタ（Selection Metadata）**: 選択中フォルダ／項目のフルパス、配下合計／直下合計の正確なバイト数、最新更新日時、全体に占める容量比率ゲージを表示。
 
 **ショートカットキー**:
 
 | キー | 動作 |
 | --- | --- |
-| `j` / `k` / `↑` / `↓` | 行を 1 行移動 |
+| `j` / `k` / `↑` / `↓` | 行／項目を 1 つ移動 |
 | `PageUp` / `PageDown` | 10 行単位で移動 |
 | `g` / `Home`、`G` / `End` | 先頭／末尾へ移動 |
-| `1` / `2` / `3` | タブ切替（Folders / Errors / Output CSVs） |
+| `1` / `2` / `3` / `4` | タブ切替（Folders / Usage / Errors / Output CSVs） |
+| `Enter` / `l` / `→` | `Usage` タブで選択フォルダへドリルダウン（`Folders` タブでは `Enter` でそのフォルダの `Usage` 図表へジャンプ） |
+| `Backspace` / `h` / `←` | `Usage` タブで親ディレクトリへ戻る |
+| `v` | `Usage` タブの表示切替（水平バーチャート ↔ Treemap） |
 | `/` | パス部分一致フィルタ入力を開始（`Enter` で確定、`Esc` でクリア） |
-| `s` | ソート順切替（`SIZE ↓` → `FILES ↓` → `PATH ↑` → `ERRORS ↓`） |
+| `s` | `Folders` タブのソート順切替（`SIZE ↓` → `FILES ↓` → `PATH ↑` → `ERRORS ↓`） |
 | `n` | 設定画面へ戻り、新しい条件で再スキャン |
 | `q` / `Ctrl+C` | アプリを終了 |
 

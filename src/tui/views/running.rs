@@ -310,7 +310,11 @@ fn render_counters(frame: &mut Frame, area: Rect, state: &RunningState) {
         "ERRORS",
         &format_with_commas(state.snapshot.errors),
         if state.snapshot.errors > 0 {
-            "written to _errors.csv"
+            if state.export_csv {
+                "written to _errors.csv"
+            } else {
+                "in-memory only"
+            }
         } else {
             "no errors"
         },

@@ -63,24 +63,24 @@ fn run(config: cli::Config) -> Result<bool, String> {
 
     let root = platform::resolve_and_validate_root(&config.target)?;
 
-    let output_csv = config
-        .output
-        .unwrap_or_else(|| PathBuf::from(platform::default_output_filename()));
-    validate_output_path(&output_csv)?;
+    let (output_paths_opt, self_exclude, report_paths) = if config.no_csv {
+        (None, HashSet::new(), None)
+    } else {
+        let output_csv = config
+            .output
+            .unwrap_or_else(|| PathBuf::from(platform::default_output_filename()));
+        validate_output_path(&output_csv)?;
+        let output_paths = derive_output_paths(&output_csv, std::process::id());
+        let self_exclude = build_self_exclude_set(&root.display_path, &output_paths)?;
+        let report_paths = output_paths.clone();
+        (Some(output_paths), self_exclude, Some(report_paths))
+    };
 
-    let output_paths = derive_output_paths(&output_csv, std::process::id());
-
-    // 自己除外セット構築（出力先が探索ルート配下にある場合のみ登録）
-    let self_exclude = build_self_exclude_set(&root.display_path, &output_paths)?;
-
-    let detail_path_for_report = output_paths.detail.clone();
-    let summary_path_for_report = output_paths.summary.clone();
-    let error_path_for_report = output_paths.error.clone();
     let target_display = root.display_path.clone();
 
     let stats = walker::run_walk(WalkOptions {
         root,
-        output_paths,
+        output_paths: output_paths_opt,
         jobs: config.jobs,
         sort: config.sort,
         absolute: config.absolute,
@@ -105,12 +105,18 @@ fn run(config: cli::Config) -> Result<bool, String> {
     eprintln!("エラー数      : {}", format_with_commas(stats.errors));
     eprintln!("除外数        : {}", format_with_commas(stats.excluded));
     eprintln!("所要時間      : {:.2} 秒", stats.elapsed.as_secs_f64());
-    eprintln!("明細CSV       : {}", detail_path_for_report.display());
-    if stats.summary_csv_written {
-        eprintln!("サマリーCSV   : {}", summary_path_for_report.display());
-    }
-    if stats.error_csv_written {
-        eprintln!("エラーCSV     : {}", error_path_for_report.display());
+    if let Some(paths) = report_paths {
+        if stats.detail_csv_written {
+            eprintln!("明細CSV       : {}", paths.detail.display());
+        }
+        if stats.summary_csv_written {
+            eprintln!("サマリーCSV   : {}", paths.summary.display());
+        }
+        if stats.error_csv_written {
+            eprintln!("エラーCSV     : {}", paths.error.display());
+        }
+    } else {
+        eprintln!("CSV出力       : なし (--no-csv)");
     }
 
     Ok(stats.errors > 0)

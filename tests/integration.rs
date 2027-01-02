@@ -704,3 +704,35 @@ fn parallel_thousands_of_files_no_loss_or_dup() {
     assert_eq!(sum_rows[1][4], expected_files.to_string());
     assert_eq!(sum_rows[1][5], dir_count.to_string());
 }
+
+#[test]
+fn no_csv_skips_all_csv_outputs() {
+    let work = TempDir::new("no_csv");
+    let root = work.path().join("target");
+    let out_dir = work.path().join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    write_file(&root.join("a.txt"), b"hello");
+    write_file(&root.join("sub/b.txt"), b"world!!");
+
+    let out_csv = out_dir.join("should_not_exist.csv");
+    let output = bin_cmd()
+        .current_dir(&out_dir)
+        .args([
+            root.to_str().unwrap(),
+            "-o",
+            out_csv.to_str().unwrap(),
+            "--no-csv",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("CSV出力       : なし (--no-csv)"));
+    assert!(stderr.contains("ファイル数    : 2"));
+    assert!(
+        fs::read_dir(&out_dir).unwrap().next().is_none(),
+        "no files should be created when --no-csv is set"
+    );
+}

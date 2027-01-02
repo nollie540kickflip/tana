@@ -1,6 +1,7 @@
 pub mod config;
 pub mod results;
 pub mod running;
+pub mod usage;
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};

@@ -63,7 +63,7 @@ pub enum WalkEvent {
 
 pub struct WalkOptions {
     pub root: ResolvedRoot,
-    pub output_paths: OutputPaths,
+    pub output_paths: Option<OutputPaths>,
     pub jobs: usize,
     pub sort: bool,
     pub absolute: bool,
@@ -84,6 +84,7 @@ pub struct WalkStats {
     pub errors: u64,
     pub excluded: u64,
     pub elapsed: Duration,
+    pub detail_csv_written: bool,
     pub error_csv_written: bool,
     pub summary_csv_written: bool,
     pub summary_rows: Vec<FolderSummaryRow>,
@@ -256,16 +257,17 @@ impl Drop for WorkerPanicGuard<'_> {
 }
 
 struct BatchSender<'a> {
-    tx: &'a mpsc::SyncSender<WriterMsg>,
+    tx: Option<&'a mpsc::SyncSender<WriterMsg>>,
     buf: String,
     count: usize,
 }
 
 impl<'a> BatchSender<'a> {
-    fn new(tx: &'a mpsc::SyncSender<WriterMsg>) -> Self {
+    fn new(tx: Option<&'a mpsc::SyncSender<WriterMsg>>) -> Self {
+        let cap = if tx.is_some() { BATCH_BYTE_LIMIT } else { 0 };
         Self {
             tx,
-            buf: String::with_capacity(BATCH_BYTE_LIMIT),
+            buf: String::with_capacity(cap),
             count: 0,
         }
     }
@@ -277,6 +279,9 @@ impl<'a> BatchSender<'a> {
         display_path: &str,
         depth: usize,
     ) -> Result<(), ()> {
+        if self.tx.is_none() {
+            return Ok(());
+        }
         let ext = if entry.kind == EntryKind::File {
             extract_extension(name_str)
         } else {
@@ -315,18 +320,24 @@ impl<'a> BatchSender<'a> {
     }
 
     fn send_error(&self, path: String, message: String) -> Result<(), ()> {
-        self.tx
-            .send(WriterMsg::ErrorRow { path, message })
-            .map_err(|_| ())
+        match self.tx {
+            Some(tx) => tx
+                .send(WriterMsg::ErrorRow { path, message })
+                .map_err(|_| ()),
+            None => Ok(()),
+        }
     }
 
     fn flush(&mut self) -> Result<(), ()> {
+        let Some(tx) = self.tx else {
+            return Ok(());
+        };
         if self.buf.is_empty() {
             return Ok(());
         }
         let batch = std::mem::replace(&mut self.buf, String::with_capacity(BATCH_BYTE_LIMIT));
         self.count = 0;
-        self.tx.send(WriterMsg::DetailBatch(batch)).map_err(|_| ())
+        tx.send(WriterMsg::DetailBatch(batch)).map_err(|_| ())
     }
 }
 
@@ -488,19 +499,24 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         return Err("処理が中断されました".to_string());
     }
 
-    // 探索開始前に明細一時ファイルを作成してヘッダーを書き込む
-    let detail_writer = AtomicCsvWriter::create(
-        options.output_paths.detail.clone(),
-        options.output_paths.detail_tmp.clone(),
-        &DETAIL_HEADER,
-    )
-    .map_err(|e| {
-        format!(
-            "出力ファイル '{}' を作成できません: {}",
-            options.output_paths.detail.display(),
-            e
-        )
-    })?;
+    // CSV出力が有効な場合のみ、探索開始前に明細一時ファイルを作成してヘッダーを書き込む
+    let detail_writer_opt = match &options.output_paths {
+        Some(paths) => Some(
+            AtomicCsvWriter::create(
+                paths.detail.clone(),
+                paths.detail_tmp.clone(),
+                &DETAIL_HEADER,
+            )
+            .map_err(|e| {
+                format!(
+                    "出力ファイル '{}' を作成できません: {}",
+                    paths.detail.display(),
+                    e
+                )
+            })?,
+        ),
+        None => None,
+    };
 
     let root_summary_path = if options.absolute {
         options.root.display_path.clone()
@@ -516,7 +532,6 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
 
     let progress = Arc::new(Progress::new());
     let abort = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::sync_channel::<WriterMsg>(CHANNEL_CAPACITY);
 
     let ctx = Arc::new(SharedContext {
         root_display: options.root.display_path.clone(),
@@ -545,88 +560,96 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         })))
     };
 
-    // ライタースレッド起動
-    let writer_abort = Arc::clone(&abort);
-    let writer_cancel = cancel.clone();
-    let writer_queue = queue.clone();
-    let error_final = options.output_paths.error.clone();
-    let error_tmp = options.output_paths.error_tmp.clone();
-    let writer_handle = thread::spawn(
-        move || -> Result<(PendingCommit, Option<PendingCommit>), String> {
-            let mut detail_writer = detail_writer;
-            let mut error_writer: Option<AtomicCsvWriter> = None;
+    // CSV出力が有効な場合のみライタースレッドとチャネルを起動する
+    let (tx_opt, writer_handle_opt) = if let (Some(detail_writer), Some(paths)) =
+        (detail_writer_opt, options.output_paths.as_ref())
+    {
+        let (tx, rx) = mpsc::sync_channel::<WriterMsg>(CHANNEL_CAPACITY);
+        let writer_abort = Arc::clone(&abort);
+        let writer_cancel = cancel.clone();
+        let writer_queue = queue.clone();
+        let error_final = paths.error.clone();
+        let error_tmp = paths.error_tmp.clone();
+        let handle = thread::spawn(
+            move || -> Result<(PendingCommit, Option<PendingCommit>), String> {
+                let mut detail_writer = detail_writer;
+                let mut error_writer: Option<AtomicCsvWriter> = None;
 
-            while let Ok(msg) = rx.recv() {
-                if writer_abort.load(Ordering::Acquire) || is_user_cancelled(&writer_cancel) {
-                    writer_abort.store(true, Ordering::Release);
-                    if let Some(q) = &writer_queue {
-                        q.close();
+                while let Ok(msg) = rx.recv() {
+                    if writer_abort.load(Ordering::Acquire) || is_user_cancelled(&writer_cancel) {
+                        writer_abort.store(true, Ordering::Release);
+                        if let Some(q) = &writer_queue {
+                            q.close();
+                        }
+                        drop(rx);
+                        return Err(if is_user_cancelled(&writer_cancel) {
+                            "処理が中断されました".to_string()
+                        } else {
+                            "出力処理が中断されました".to_string()
+                        });
                     }
-                    drop(rx);
-                    return Err(if is_user_cancelled(&writer_cancel) {
-                        "処理が中断されました".to_string()
-                    } else {
-                        "出力処理が中断されました".to_string()
-                    });
+
+                    let res = match msg {
+                        WriterMsg::DetailBatch(batch) => detail_writer.write_raw(&batch),
+                        WriterMsg::ErrorRow { path, message } => {
+                            if error_writer.is_none() {
+                                match AtomicCsvWriter::create(
+                                    error_final.clone(),
+                                    error_tmp.clone(),
+                                    &ERROR_HEADER,
+                                ) {
+                                    Ok(mut w) => {
+                                        let write_res = w.write_row(&[&path, &message]);
+                                        error_writer = Some(w);
+                                        write_res
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            } else if let Some(w) = error_writer.as_mut() {
+                                w.write_row(&[&path, &message])
+                            } else {
+                                Ok(())
+                            }
+                        }
+                    };
+
+                    if let Err(e) = res {
+                        writer_abort.store(true, Ordering::Release);
+                        if let Some(q) = &writer_queue {
+                            q.close();
+                        }
+                        // rx をここでドロップしてブロック中の送信側ワーカーを即解放する
+                        drop(rx);
+                        return Err(format!("CSV書き出し中にエラーが発生しました: {}", e));
+                    }
                 }
 
-                let res = match msg {
-                    WriterMsg::DetailBatch(batch) => detail_writer.write_raw(&batch),
-                    WriterMsg::ErrorRow { path, message } => {
-                        if error_writer.is_none() {
-                            match AtomicCsvWriter::create(
-                                error_final.clone(),
-                                error_tmp.clone(),
-                                &ERROR_HEADER,
-                            ) {
-                                Ok(mut w) => {
-                                    let write_res = w.write_row(&[&path, &message]);
-                                    error_writer = Some(w);
-                                    write_res
-                                }
-                                Err(e) => Err(e),
-                            }
-                        } else if let Some(w) = error_writer.as_mut() {
-                            w.write_row(&[&path, &message])
-                        } else {
-                            Ok(())
-                        }
-                    }
+                if is_user_cancelled(&writer_cancel) {
+                    return Err("処理が中断されました".to_string());
+                }
+                if writer_abort.load(Ordering::Acquire) {
+                    return Err("出力処理が中断されました".to_string());
+                }
+
+                let detail_pending = detail_writer
+                    .finish()
+                    .map_err(|e| format!("明細CSVの書き出し完了に失敗しました: {}", e))?;
+
+                let error_pending = match error_writer {
+                    Some(ew) => Some(
+                        ew.finish()
+                            .map_err(|e| format!("エラーCSVの書き出し完了に失敗しました: {}", e))?,
+                    ),
+                    None => None,
                 };
 
-                if let Err(e) = res {
-                    writer_abort.store(true, Ordering::Release);
-                    if let Some(q) = &writer_queue {
-                        q.close();
-                    }
-                    // rx をここでドロップしてブロック中の送信側ワーカーを即解放する
-                    drop(rx);
-                    return Err(format!("CSV書き出し中にエラーが発生しました: {}", e));
-                }
-            }
-
-            if is_user_cancelled(&writer_cancel) {
-                return Err("処理が中断されました".to_string());
-            }
-            if writer_abort.load(Ordering::Acquire) {
-                return Err("出力処理が中断されました".to_string());
-            }
-
-            let detail_pending = detail_writer
-                .finish()
-                .map_err(|e| format!("明細CSVの書き出し完了に失敗しました: {}", e))?;
-
-            let error_pending = match error_writer {
-                Some(ew) => Some(
-                    ew.finish()
-                        .map_err(|e| format!("エラーCSVの書き出し完了に失敗しました: {}", e))?,
-                ),
-                None => None,
-            };
-
-            Ok((detail_pending, error_pending))
-        },
-    );
+                Ok((detail_pending, error_pending))
+            },
+        );
+        (Some(tx), Some(handle))
+    } else {
+        (None, None)
+    };
 
     emit_stage(WalkStage::Walking);
 
@@ -641,9 +664,9 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         for _ in 0..num_workers {
             let w_ctx = Arc::clone(&ctx);
             let w_queue = Arc::clone(&queue);
-            let w_tx = tx.clone();
+            let w_tx = tx_opt.clone();
             handles.push(thread::spawn(move || {
-                run_worker(&w_ctx, &w_queue, &w_tx);
+                run_worker(&w_ctx, &w_queue, w_tx.as_ref());
             }));
         }
         for h in handles {
@@ -653,16 +676,16 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
                 queue.close();
             }
         }
-        drop(tx);
+        drop(tx_opt);
     } else {
         let sort_res = catch_unwind(AssertUnwindSafe(|| {
-            run_sorted(&ctx, &tx, options.root.open_path)
+            run_sorted(&ctx, tx_opt.as_ref(), options.root.open_path)
         }));
         if sort_res.is_err() {
             worker_panicked = true;
             abort.store(true, Ordering::Release);
         }
-        drop(tx);
+        drop(tx_opt);
     }
 
     // 進捗スレッド停止
@@ -670,7 +693,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
     let _ = progress_handle.join();
 
     // ライタースレッド完了待機
-    let writer_res = writer_handle.join();
+    let writer_res_opt = writer_handle_opt.map(|h| h.join());
 
     if worker_panicked {
         return Err("探索スレッドがパニックしたため処理を中断しました".to_string());
@@ -682,9 +705,13 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         return Err("処理が中断されました".to_string());
     }
 
-    let (detail_pending, error_pending) = match writer_res {
-        Ok(res) => res?,
-        Err(_) => return Err("ライタースレッドが予期せず終了しました".to_string()),
+    let (detail_pending, error_pending) = match writer_res_opt {
+        Some(Ok(res)) => {
+            let (dp, ep) = res?;
+            (Some(dp), ep)
+        }
+        Some(Err(_)) => return Err("ライタースレッドが予期せず終了しました".to_string()),
+        None => (None, None),
     };
 
     if abort.load(Ordering::Acquire) {
@@ -693,20 +720,23 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
 
     emit_stage(WalkStage::Summarizing);
 
-    // サマリーCSV生成（--no-summary 時は省略）
+    // サマリー集計（CSV出力が有効な場合のみサマリーCSVも生成）
     let (summary_pending, summary_rows) = if let Ok(ctx_owned) = Arc::try_unwrap(ctx) {
         if let Some(summary_mutex) = ctx_owned.summary {
             let agg = summary_mutex
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner());
             let rows = agg.finalize();
-            let pending = summary::write_summary_csv(
-                &rows,
-                options.output_paths.summary,
-                options.output_paths.summary_tmp,
-            )
-            .map_err(|e| format!("フォルダサマリーCSVの書き出しに失敗しました: {}", e))?;
-            (Some(pending), rows)
+            let pending = if let Some(paths) = options.output_paths {
+                Some(
+                    summary::write_summary_csv(&rows, paths.summary, paths.summary_tmp).map_err(
+                        |e| format!("フォルダサマリーCSVの書き出しに失敗しました: {}", e),
+                    )?,
+                )
+            } else {
+                None
+            };
+            (pending, rows)
         } else {
             (None, Vec::new())
         }
@@ -721,9 +751,13 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
     emit_stage(WalkStage::Committing);
 
     // 全一時ファイルの書き出し完了後にまとめてリネーム確定する
-    detail_pending
-        .commit()
-        .map_err(|e| format!("明細CSVの確定に失敗しました: {}", e))?;
+    let detail_csv_written = if let Some(dp) = detail_pending {
+        dp.commit()
+            .map_err(|e| format!("明細CSVの確定に失敗しました: {}", e))?;
+        true
+    } else {
+        false
+    };
 
     let error_csv_written = if let Some(ep) = error_pending {
         ep.commit()
@@ -754,6 +788,7 @@ pub fn run_walk(options: WalkOptions) -> Result<WalkStats, String> {
         errors: progress.errors.load(Ordering::Relaxed),
         excluded: progress.excluded.load(Ordering::Relaxed),
         elapsed: start.elapsed(),
+        detail_csv_written,
         error_csv_written,
         summary_csv_written,
         summary_rows,
@@ -821,7 +856,7 @@ fn record_item_error(
     sender.send_error(err_path, err_msg)
 }
 
-fn run_worker(ctx: &SharedContext, queue: &WorkQueue, tx: &mpsc::SyncSender<WriterMsg>) {
+fn run_worker(ctx: &SharedContext, queue: &WorkQueue, tx: Option<&mpsc::SyncSender<WriterMsg>>) {
     let mut panic_guard = WorkerPanicGuard::new(&ctx.abort, queue);
     let mut sender = BatchSender::new(tx);
 
@@ -1093,7 +1128,7 @@ fn open_sort_frame(
 
 fn run_sorted(
     ctx: &SharedContext,
-    tx: &mpsc::SyncSender<WriterMsg>,
+    tx: Option<&mpsc::SyncSender<WriterMsg>>,
     root_open_path: OsString,
 ) -> Result<(), ()> {
     let mut sender = BatchSender::new(tx);

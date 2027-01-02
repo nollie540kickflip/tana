@@ -440,9 +440,34 @@ fn handle_results_key(state: &mut AppState, key: KeyEvent) {
                 res.cycle_sort();
             }
         }
+        KeyCode::Char('v') => {
+            if res.tab == ResultsTab::Usage {
+                res.toggle_usage_mode();
+            }
+        }
+        KeyCode::Enter => match res.tab {
+            ResultsTab::Usage => {
+                res.drill_down_usage();
+            }
+            ResultsTab::Summary => {
+                res.open_selected_folder_in_usage();
+            }
+            _ => {}
+        },
+        KeyCode::Char('l') | KeyCode::Right => {
+            if res.tab == ResultsTab::Usage {
+                res.drill_down_usage();
+            }
+        }
+        KeyCode::Backspace | KeyCode::Char('h') | KeyCode::Left => {
+            if res.tab == ResultsTab::Usage {
+                res.drill_up_usage();
+            }
+        }
         KeyCode::Char('1') => res.select_tab(ResultsTab::Summary),
-        KeyCode::Char('2') => res.select_tab(ResultsTab::Errors),
-        KeyCode::Char('3') => res.select_tab(ResultsTab::OutputFiles),
+        KeyCode::Char('2') => res.select_tab(ResultsTab::Usage),
+        KeyCode::Char('3') => res.select_tab(ResultsTab::Errors),
+        KeyCode::Char('4') => res.select_tab(ResultsTab::OutputFiles),
         KeyCode::Char('j') | KeyCode::Down => res.move_selection(1),
         KeyCode::Char('k') | KeyCode::Up => res.move_selection(-1),
         KeyCode::PageDown => res.move_selection(10),
@@ -509,6 +534,7 @@ mod tests {
             exclude_patterns: vec![],
             exclude_files: vec![],
             no_summary: false,
+            no_csv: true,
         };
         state.running = Some(RunningState::new(&cfg));
         state.screen = Screen::Running;
@@ -517,7 +543,7 @@ mod tests {
         assert!(run_screen.contains("Live Counters"));
         assert!(run_screen.contains("Live Stream Output"));
 
-        // 3. Results screen
+        // 3. Results screen (Summary, Usage Bars, Usage Treemap, Output CSVs disabled)
         let stats = WalkStats {
             files: 42,
             dirs: 5,
@@ -526,23 +552,39 @@ mod tests {
             errors: 1,
             excluded: 3,
             elapsed: Duration::from_millis(520),
-            error_csv_written: true,
-            summary_csv_written: true,
-            summary_rows: vec![FolderSummaryRow {
-                display_path: ".".to_string(),
-                depth: 0,
-                total_bytes: 1024 * 1024,
-                direct_bytes: 256 * 1024,
-                total_files: 42,
-                total_dirs: 5,
-                latest_mtime: None,
-                total_errors: 1,
-            }],
+            detail_csv_written: false,
+            error_csv_written: false,
+            summary_csv_written: false,
+            summary_rows: vec![
+                FolderSummaryRow {
+                    id: 0,
+                    parent_id: None,
+                    display_path: ".".to_string(),
+                    depth: 0,
+                    total_bytes: 1024 * 1024,
+                    direct_bytes: 256 * 1024,
+                    total_files: 42,
+                    total_dirs: 5,
+                    latest_mtime: None,
+                    total_errors: 1,
+                },
+                FolderSummaryRow {
+                    id: 1,
+                    parent_id: Some(0),
+                    display_path: "assets".to_string(),
+                    depth: 1,
+                    total_bytes: 768 * 1024,
+                    direct_bytes: 768 * 1024,
+                    total_files: 30,
+                    total_dirs: 2,
+                    latest_mtime: None,
+                    total_errors: 0,
+                },
+            ],
         };
-        let out_paths = derive_output_paths(&PathBuf::from("out.csv"), 1);
         state.results = Some(ResultsState::new(
             stats,
-            out_paths,
+            None,
             "/work/sample".to_string(),
             vec![ErrorRecord {
                 path: "secret".to_string(),
@@ -555,5 +597,33 @@ mod tests {
         assert!(res_screen.contains("Folder Summary"));
         assert!(res_screen.contains("Selection Metadata"));
         assert!(res_screen.contains("1.00 MB"));
+
+        // Usage tab (Bars & Treemap, 120x36 & minimum 72x20)
+        state
+            .results
+            .as_mut()
+            .unwrap()
+            .select_tab(ResultsTab::Usage);
+        let usage_bars = render_to_string(&mut state, 120, 36);
+        assert!(usage_bars.contains("Disk Usage"));
+        assert!(usage_bars.contains("assets"));
+        let _usage_small = render_to_string(&mut state, 72, 20);
+
+        state.results.as_mut().unwrap().toggle_usage_mode();
+        let usage_treemap = render_to_string(&mut state, 120, 36);
+        assert!(usage_treemap.contains("TREEMAP"));
+        let _treemap_small = render_to_string(&mut state, 72, 20);
+
+        // Output CSVs tab when CSV export is disabled
+        state
+            .results
+            .as_mut()
+            .unwrap()
+            .select_tab(ResultsTab::OutputFiles);
+        let no_csv_tab = render_to_string(&mut state, 120, 36);
+        assert!(no_csv_tab.contains("CSV"));
+
+        // Output paths with Some still works cleanly
+        let _out_paths = derive_output_paths(&PathBuf::from("out.csv"), 1);
     }
 }

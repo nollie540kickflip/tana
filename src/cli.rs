@@ -15,6 +15,7 @@ pub struct Config {
     pub exclude_patterns: Vec<String>,
     pub exclude_files: Vec<PathBuf>,
     pub no_summary: bool,
+    pub no_csv: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub struct TuiInitialConfig {
     pub exclude_patterns: Vec<String>,
     pub exclude_files: Vec<PathBuf>,
     pub no_summary: bool,
+    pub export_csv: bool,
 }
 
 impl Default for TuiInitialConfig {
@@ -42,6 +44,7 @@ impl Default for TuiInitialConfig {
             exclude_patterns: Vec::new(),
             exclude_files: Vec::new(),
             no_summary: false,
+            export_csv: false,
         }
     }
 }
@@ -71,6 +74,7 @@ pub fn usage() -> &'static str {
   --exclude <PATTERN>    除外パターン（複数指定可。ワイルドカード */?、大小文字無視）
   --exclude-file <FILE>  除外パターン一覧ファイル（1行1パターン、#コメント対応）
   --no-summary           フォルダサマリーCSV (_folders.csv) を出力しない
+  --no-csv               CSVファイルを一切出力せず、集計結果のみ表示する
   -h, --help             このヘルプを表示して終了"
 }
 
@@ -113,6 +117,7 @@ where
     let mut exclude_patterns: Vec<String> = Vec::new();
     let mut exclude_files: Vec<PathBuf> = Vec::new();
     let mut no_summary = false;
+    let mut no_csv = false;
     let mut tui_mode = false;
     let mut saw_any_arg = false;
     let mut after_double_dash = false;
@@ -145,6 +150,10 @@ where
         }
         if arg == "--no-summary" {
             no_summary = true;
+            continue;
+        }
+        if arg == "--no-csv" {
+            no_csv = true;
             continue;
         }
         if arg == "-o" {
@@ -230,6 +239,7 @@ where
     }
 
     if !saw_any_arg || tui_mode {
+        let export_csv = output.is_some() && !no_csv;
         return Ok(CliAction::Tui(TuiInitialConfig {
             target: positional.pop().map(PathBuf::from),
             output,
@@ -240,6 +250,7 @@ where
             exclude_patterns,
             exclude_files,
             no_summary,
+            export_csv,
         }));
     }
 
@@ -257,6 +268,7 @@ where
         exclude_patterns,
         exclude_files,
         no_summary,
+        no_csv,
     }))
 }
 
@@ -302,6 +314,7 @@ mod tests {
                 exclude_patterns: vec![],
                 exclude_files: vec![],
                 no_summary: false,
+                no_csv: false,
             })
         );
     }
@@ -320,6 +333,7 @@ mod tests {
             "--exclude=node_modules",
             "--exclude-file=ex.txt",
             "--no-summary",
+            "--no-csv",
         ])
         .unwrap();
 
@@ -335,6 +349,7 @@ mod tests {
                 exclude_patterns: vec!["*.tmp".to_string(), "node_modules".to_string()],
                 exclude_files: vec![PathBuf::from("ex.txt")],
                 no_summary: true,
+                no_csv: true,
             })
         );
     }
@@ -354,6 +369,7 @@ mod tests {
                 exclude_patterns: vec![],
                 exclude_files: vec![],
                 no_summary: false,
+                no_csv: false,
             })
         );
     }
@@ -397,11 +413,18 @@ mod tests {
                 exclude_patterns: vec!["*.tmp".to_string()],
                 exclude_files: vec![],
                 no_summary: false,
+                export_csv: true,
             })
         );
 
         let tui_only = parse_args(["--tui"]).unwrap();
         assert_eq!(tui_only, CliAction::Tui(TuiInitialConfig::default()));
+
+        let tui_no_csv = parse_args(["--tui", "./data", "-o", "out.csv", "--no-csv"]).unwrap();
+        match tui_no_csv {
+            CliAction::Tui(cfg) => assert!(!cfg.export_csv),
+            _ => panic!("unexpected action"),
+        }
     }
 
     #[test]

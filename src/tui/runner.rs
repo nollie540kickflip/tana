@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -12,7 +13,7 @@ use crate::walker::{self, WalkEvent, WalkOptions, WalkStage, WalkStats};
 #[derive(Debug, Clone)]
 pub struct ScanOutcome {
     pub stats: WalkStats,
-    pub output_paths: OutputPaths,
+    pub output_paths: Option<OutputPaths>,
     pub target_display: String,
 }
 
@@ -71,16 +72,20 @@ fn run_scan_job(
     let filter =
         ExcludeFilter::from_patterns_and_files(&config.exclude_patterns, &config.exclude_files)?;
     let root = platform::resolve_and_validate_root(&config.target)?;
-    let output_csv = config
-        .output
-        .unwrap_or_else(|| PathBuf::from(platform::default_output_filename()));
-    crate::validate_output_path(&output_csv)?;
-
-    let output_paths = derive_output_paths(&output_csv, std::process::id());
-    let self_exclude = crate::build_self_exclude_set(&root.display_path, &output_paths)?;
+    let (output_paths, self_exclude, output_paths_return) = if config.no_csv {
+        (None, HashSet::new(), None)
+    } else {
+        let output_csv = config
+            .output
+            .unwrap_or_else(|| PathBuf::from(platform::default_output_filename()));
+        crate::validate_output_path(&output_csv)?;
+        let paths = derive_output_paths(&output_csv, std::process::id());
+        let self_exclude = crate::build_self_exclude_set(&root.display_path, &paths)?;
+        let ret = paths.clone();
+        (Some(paths), self_exclude, Some(ret))
+    };
 
     let target_display = root.display_path.clone();
-    let output_paths_return = output_paths.clone();
 
     let stats = walker::run_walk(WalkOptions {
         root,
@@ -91,7 +96,11 @@ fn run_scan_job(
         max_depth: config.max_depth,
         filter,
         self_exclude,
-        no_summary: config.no_summary,
+        no_summary: if config.no_csv {
+            false
+        } else {
+            config.no_summary
+        },
         cancel: Some(cancel),
         event_tx: Some(walk_tx),
     })?;
