@@ -440,11 +440,6 @@ fn handle_results_key(state: &mut AppState, key: KeyEvent) {
                 res.cycle_sort();
             }
         }
-        KeyCode::Char('v') => {
-            if res.tab == ResultsTab::Usage {
-                res.toggle_usage_mode();
-            }
-        }
         KeyCode::Enter => match res.tab {
             ResultsTab::Usage => {
                 res.drill_down_usage();
@@ -598,20 +593,15 @@ mod tests {
         assert!(res_screen.contains("Selection Metadata"));
         assert!(res_screen.contains("1.00 MB"));
 
-        // Usage tab (Bars & Treemap, 120x36 & minimum 72x20)
+        // Usage tab (Treemap, 120x36 & minimum 72x20)
         state
             .results
             .as_mut()
             .unwrap()
             .select_tab(ResultsTab::Usage);
-        let usage_bars = render_to_string(&mut state, 120, 36);
-        assert!(usage_bars.contains("Disk Usage"));
-        assert!(usage_bars.contains("assets"));
-        let _usage_small = render_to_string(&mut state, 72, 20);
-
-        state.results.as_mut().unwrap().toggle_usage_mode();
         let usage_treemap = render_to_string(&mut state, 120, 36);
-        assert!(usage_treemap.contains("TREEMAP"));
+        assert!(usage_treemap.contains("Disk Usage Treemap"));
+        assert!(usage_treemap.contains("assets"));
         let _treemap_small = render_to_string(&mut state, 72, 20);
 
         // Output CSVs tab when CSV export is disabled

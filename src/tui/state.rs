@@ -746,28 +746,6 @@ pub enum ResultsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UsageChartMode {
-    Bars,
-    Treemap,
-}
-
-impl UsageChartMode {
-    pub fn toggle(self) -> Self {
-        match self {
-            UsageChartMode::Bars => UsageChartMode::Treemap,
-            UsageChartMode::Treemap => UsageChartMode::Bars,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            UsageChartMode::Bars => "BAR",
-            UsageChartMode::Treemap => "TREEMAP",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageItemKind {
     Folder { row_idx: usize },
     DirectFiles,
@@ -834,7 +812,6 @@ pub struct ResultsState {
     pub children_by_parent_id: HashMap<usize, Vec<usize>>,
     pub root_row_idx: Option<usize>,
     pub usage_current_row_idx: Option<usize>,
-    pub usage_mode: UsageChartMode,
     pub usage_entries: Vec<UsageEntry>,
 }
 
@@ -887,7 +864,6 @@ impl ResultsState {
             children_by_parent_id,
             root_row_idx,
             usage_current_row_idx: root_row_idx,
-            usage_mode: UsageChartMode::Bars,
             usage_entries: Vec::new(),
         };
         state.rebuild_views();
@@ -1112,10 +1088,6 @@ impl ResultsState {
         true
     }
 
-    pub fn toggle_usage_mode(&mut self) {
-        self.usage_mode = self.usage_mode.toggle();
-    }
-
     pub fn open_selected_folder_in_usage(&mut self) -> bool {
         let Some(&row_idx) = self.filtered_summary_indices.get(self.selected_index) else {
             return false;
@@ -1131,14 +1103,6 @@ impl ResultsState {
 
     pub fn selected_usage_entry(&self) -> Option<&UsageEntry> {
         self.usage_entries.get(self.selected_index)
-    }
-
-    pub fn has_children(&self, row_idx: usize) -> bool {
-        self.stats
-            .summary_rows
-            .get(row_idx)
-            .and_then(|r| self.children_by_parent_id.get(&r.id))
-            .is_some_and(|v| !v.is_empty())
     }
 
     pub fn current_len(&self) -> usize {

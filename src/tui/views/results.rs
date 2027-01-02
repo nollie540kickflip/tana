@@ -77,7 +77,6 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
                 ("j/k", "Select"),
                 ("Enter/l", "Open"),
                 ("BS/h", "Up"),
-                ("v", "Bar/Treemap"),
                 ("/", "Filter"),
                 ("1-4", "Tabs"),
                 ("n", "New"),

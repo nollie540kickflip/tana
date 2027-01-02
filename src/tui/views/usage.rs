@@ -1,13 +1,11 @@
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::state::{ResultsState, UsageChartMode, UsageEntry, UsageItemKind};
+use crate::tui::state::{ResultsState, UsageEntry, UsageItemKind};
 use crate::tui::theme;
 
 const SUB_BLOCKS: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
@@ -57,10 +55,9 @@ pub fn smooth_bar_parts(ratio: f64, width: usize) -> (String, String) {
 }
 
 pub fn render_usage_view(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
-    let mode_label = state.usage_mode.label();
     let total_entries = state.usage_entries.len();
-    let title = format!("Disk Usage ({} items)", total_entries);
-    let right_title = format!(" View: {} [v] │ [Enter] Open │ [BS] Up ", mode_label);
+    let title = format!("Disk Usage Treemap ({} items)", total_entries);
+    let right_title = " [Enter/l] Open │ [BS/h] Up ";
 
     let block = theme::panel_block(title, !state.filter_active).title_top(
         Line::from(Span::styled(
@@ -84,20 +81,20 @@ pub fn render_usage_view(frame: &mut Frame, area: Rect, state: &mut ResultsState
         return;
     }
 
-    if inner.height < 4 || inner.width < 20 {
+    if inner.height < 3 || inner.width < 20 {
         return;
     }
 
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Breadcrumb + Stacked Bar + Legend
+            Constraint::Length(1), // Breadcrumb + Current Dir Summary
             Constraint::Length(1), // Subtle divider
-            Constraint::Min(1),    // Main Chart (Bars or Treemap)
+            Constraint::Min(1),    // Treemap
         ])
         .split(inner);
 
-    render_distribution_header(frame, sections[0], state);
+    render_breadcrumb_header(frame, sections[0], state);
 
     let divider = "─".repeat(sections[1].width as usize);
     frame.render_widget(
@@ -125,23 +122,10 @@ pub fn render_usage_view(frame: &mut Frame, area: Rect, state: &mut ResultsState
         return;
     }
 
-    match state.usage_mode {
-        UsageChartMode::Bars => render_bars(frame, sections[2], state),
-        UsageChartMode::Treemap => render_treemap(frame, sections[2], state),
-    }
+    render_treemap(frame, sections[2], state);
 }
 
-fn render_distribution_header(frame: &mut Frame, area: Rect, state: &ResultsState) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
-
-    // 1. Breadcrumb + current directory total
+fn render_breadcrumb_header(frame: &mut Frame, area: Rect, state: &ResultsState) {
     let cur = state.usage_current_row();
     let cur_bytes = cur.map(|r| r.total_bytes).unwrap_or(0);
     let root_bytes = state
@@ -160,11 +144,11 @@ fn render_distribution_header(frame: &mut Frame, area: Rect, state: &ResultsStat
         crate::format_human_bytes(cur_bytes),
         root_share
     );
-    let right_w = (right_summary.width() + 2).min(rows[0].width as usize) as u16;
+    let right_w = (right_summary.width() + 2).min(area.width as usize) as u16;
     let hdr_cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(10), Constraint::Length(right_w)])
-        .split(rows[0]);
+        .split(area);
 
     let crumbs = state.usage_breadcrumbs();
     let joined = if crumbs.is_empty() {
@@ -193,180 +177,6 @@ fn render_distribution_header(frame: &mut Frame, area: Rect, state: &ResultsStat
         )))
         .alignment(Alignment::Right),
         hdr_cols[1],
-    );
-
-    // 2. Stacked Distribution Bar
-    let bar_w = rows[1].width.saturating_sub(2) as usize;
-    let mut bar_spans = vec![Span::raw(" ")];
-    let total_visible_bytes: u64 = state.usage_entries.iter().map(|e| e.bytes).sum();
-    let denom = cur_bytes.max(total_visible_bytes);
-
-    if bar_w > 0 && denom > 0 && !state.usage_entries.is_empty() {
-        let mut used = 0usize;
-        let max_segments = 6.min(state.usage_entries.len());
-        for (idx, entry) in state.usage_entries.iter().take(max_segments).enumerate() {
-            if used >= bar_w {
-                break;
-            }
-            let ratio = entry.bytes as f64 / denom as f64;
-            let mut seg_w = (ratio * bar_w as f64).round() as usize;
-            if seg_w == 0 && entry.bytes > 0 && ratio >= 0.01 {
-                seg_w = 1;
-            }
-            seg_w = seg_w.min(bar_w - used);
-            if seg_w > 0 {
-                let col = entry_color(idx, entry.kind);
-                bar_spans.push(Span::styled("█".repeat(seg_w), Style::default().fg(col)));
-                used += seg_w;
-            }
-        }
-        if used < bar_w {
-            let rem = bar_w - used;
-            let rem_color = if state.usage_entries.len() > max_segments {
-                theme::FG_MUTED
-            } else {
-                theme::BG_SURFACE
-            };
-            bar_spans.push(Span::styled(
-                if state.usage_entries.len() > max_segments {
-                    "▓".repeat(rem)
-                } else {
-                    "░".repeat(rem)
-                },
-                Style::default().fg(rem_color),
-            ));
-        }
-    } else if bar_w > 0 {
-        bar_spans.push(Span::styled(
-            "░".repeat(bar_w),
-            Style::default().fg(theme::BG_SURFACE),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(bar_spans)), rows[1]);
-
-    // 3. Legend row (top items that fit within width)
-    let mut legend_spans = vec![Span::raw(" ")];
-    let mut cur_w = 1usize;
-    let max_w = rows[2].width as usize;
-    let legend_limit = 5.min(state.usage_entries.len());
-    for (idx, entry) in state.usage_entries.iter().take(legend_limit).enumerate() {
-        let name = theme::truncate_width(&entry.label, 14);
-        let piece = format!("■ {} {:.1}%  ", name, entry.share_of_parent * 100.0);
-        let pw = piece.width();
-        if cur_w + pw > max_w {
-            break;
-        }
-        let col = entry_color(idx, entry.kind);
-        legend_spans.push(Span::styled("■ ", Style::default().fg(col)));
-        legend_spans.push(Span::styled(
-            format!("{} ", name),
-            Style::default().fg(theme::FG_SECONDARY),
-        ));
-        legend_spans.push(Span::styled(
-            format!("{:.1}%  ", entry.share_of_parent * 100.0),
-            Style::default().fg(theme::FG_MUTED),
-        ));
-        cur_w += pw;
-    }
-    if state.usage_entries.len() > legend_limit {
-        let rest_label = format!("+{} more", state.usage_entries.len() - legend_limit);
-        if cur_w + rest_label.width() <= max_w {
-            legend_spans.push(Span::styled(
-                rest_label,
-                Style::default().fg(theme::FG_MUTED),
-            ));
-        }
-    }
-    frame.render_widget(Paragraph::new(Line::from(legend_spans)), rows[2]);
-}
-
-fn render_bars(frame: &mut Frame, area: Rect, state: &mut ResultsState) {
-    let total = state.usage_entries.len();
-    let visible_rows = area.height as usize;
-    state.sync_scroll(visible_rows);
-    let start = state.scroll_offset;
-    let end = (start + visible_rows.max(1)).min(total);
-
-    let total_w = area.width.saturating_sub(1) as usize; // reserve 1 col for scrollbar
-    let label_w = (total_w / 3).clamp(14, 34);
-    let metrics_w = 22usize; // " 100.0%  999.99 GB ›"
-    let fixed_w = 5 + label_w + 2 + metrics_w;
-    let bar_w = total_w.saturating_sub(fixed_w).max(6);
-
-    let mut lines = Vec::with_capacity(end - start);
-    for (offset, entry) in state.usage_entries[start..end].iter().enumerate() {
-        let idx = start + offset;
-        let is_sel = idx == state.selected_index;
-        let col = entry_color(idx, entry.kind);
-        let row_bg = if is_sel {
-            theme::BG_HIGHLIGHT
-        } else {
-            theme::BG_TERMINAL
-        };
-
-        let prefix = if is_sel { " ▸ " } else { "   " };
-        let truncated = theme::truncate_width(&entry.label, label_w);
-        let pad_len = label_w.saturating_sub(truncated.width());
-        let label_padded = format!("{}{}", truncated, " ".repeat(pad_len));
-
-        let (filled, empty) = smooth_bar_parts(entry.share_of_parent, bar_w);
-        let pct = format!("{:>5.1}%", entry.share_of_parent * 100.0);
-        let size = format!("{:>10}", crate::format_human_bytes(entry.bytes));
-        let drill_mark = match entry.kind {
-            UsageItemKind::Folder { row_idx } if state.has_children(row_idx) => " ›",
-            UsageItemKind::Folder { .. } => " ·",
-            UsageItemKind::DirectFiles => "  ",
-        };
-
-        let name_style = if is_sel {
-            Style::default()
-                .fg(theme::FG_PRIMARY)
-                .bg(row_bg)
-                .add_modifier(Modifier::BOLD)
-        } else if matches!(entry.kind, UsageItemKind::DirectFiles) {
-            Style::default().fg(theme::FG_SECONDARY).bg(row_bg)
-        } else {
-            Style::default().fg(theme::FG_PRIMARY).bg(row_bg)
-        };
-
-        lines.push(Line::from(vec![
-            Span::styled(
-                prefix,
-                Style::default()
-                    .fg(if is_sel {
-                        theme::ACCENT_BLUE
-                    } else {
-                        theme::FG_MUTED
-                    })
-                    .bg(row_bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("● ", Style::default().fg(col).bg(row_bg)),
-            Span::styled(label_padded, name_style),
-            Span::styled("  ", Style::default().bg(row_bg)),
-            Span::styled(filled, Style::default().fg(col).bg(row_bg)),
-            Span::styled(empty, Style::default().fg(theme::BG_SURFACE).bg(row_bg)),
-            Span::styled(
-                format!("  {}", pct),
-                Style::default().fg(theme::ACCENT_CYAN).bg(row_bg),
-            ),
-            Span::styled(
-                format!("  {}", size),
-                Style::default().fg(theme::FG_PRIMARY).bg(row_bg),
-            ),
-            Span::styled(drill_mark, Style::default().fg(theme::FG_MUTED).bg(row_bg)),
-        ]));
-    }
-
-    frame.render_widget(Paragraph::new(lines), area);
-
-    let mut sb_state = ScrollbarState::new(total).position(state.selected_index);
-    frame.render_stateful_widget(
-        Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .thumb_style(Style::default().fg(theme::ACCENT_BLUE))
-            .track_style(Style::default().fg(theme::BG_SURFACE)),
-        area,
-        &mut sb_state,
     );
 }
 
